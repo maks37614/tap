@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -367,4 +367,25 @@ test('feed gap aborts research without fabricating post-exit result',()=>{
  h.eventAt=1000;h.closePosition('target',{id:'a',side:'LONG',qty:1,entryUsd:100,exitUsd:101});
  h.reset('gap',2000);assert.equal(h.exitStudies.size,0);
  assert.ok(events.some(e=>e.type==='post_exit_aborted'));assert.ok(!events.some(e=>e.type==='post_exit_outcome'));
+});
+
+test('impulse velocity requires genuine directional progress and sufficient observation span',()=>{
+ const trades=[{at:600,p:100,usd:100,side:'BUY'},{at:700,p:100.01,usd:100,side:'BUY'},{at:800,p:100.02,usd:600,side:'BUY'},{at:950,p:100.1,usd:600,side:'BUY'}];
+ const x=impulseEvidence(trades,'LONG',1000,1000);assert.equal(x.state,'accelerating');assert.ok(x.windows[0].velocityPctPerSec>.5);
+ assert.equal(impulseEvidence(trades.map(t=>({...t,p:100})),'LONG',1000,1000).state,'stalled');
+ assert.equal(impulseEvidence(trades,'LONG',1000,0).state,'insufficient');
+ assert.equal(impulseEvidence([{...trades[2],at:950},trades[3]],'LONG',1000,1000).state,'insufficient');
+ assert.equal(impulseEvidence([...trades,{at:1001,p:1,usd:1e9,side:'SELL'}],'LONG',1000,1000).state,'accelerating');
+});
+test('renewed pressure needs adverse favorable adverse sequence and actual adverse price move',()=>{
+ const t=[{at:300,p:100.1,usd:500,side:'SELL'},{at:450,p:100,usd:500,side:'SELL'},{at:550,p:100,usd:300,side:'BUY'},{at:700,p:100.1,usd:300,side:'BUY'},{at:800,p:100.1,usd:600,side:'SELL'},{at:950,p:100,usd:600,side:'SELL'}];
+ assert.equal(impulseEvidence(t,'LONG',1000,1000).state,'renewed_pressure');
+ const mirror=t.map(x=>({...x,p:200-x.p,side:x.side==='BUY'?'SELL':'BUY'}));
+ assert.equal(impulseEvidence(mirror,'SHORT',1000,1000).state,'renewed_pressure');
+ assert.equal(impulseEvidence(t.slice(2),'LONG',1000,1000).renewedPressure,false);
+});
+test('impulse evidence is captured without additional hard entry gates',()=>{
+ const {h,events,book}=replaySweep(true);const signal=events.find(e=>e.type==='signal');
+ assert.equal(signal.evidence.impulse.version,'impulse_v1');
+ book(100.09,12650);assert.ok(h.pos);assert.equal(h.pos.entryImpulse,signal.evidence.impulse.state);
 });
