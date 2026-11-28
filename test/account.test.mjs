@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {accountState,applyAccount,accountSnapshot,entryGuard,markExposure,observeEquity} from '../src/account.mjs';
+import {accountState,applyAccount,accountSnapshot,entryGuard,markExposure,observeEquity,sizingBudget} from '../src/account.mjs';
 const c={startBalance:1000,maxPositions:2,dailyLossPct:2,drawdownPct:5,feeBps:6,impactBps:3};
 const now=Date.UTC(2026,10,28);
 const enter=(a,id,key,entryUsd=100)=>applyAccount(a,{type:'entry',key,position:{id,entryUsd}});
@@ -72,4 +72,17 @@ test('partial exits and unresolved events invalidate stale liquidation marks',()
  assert.equal(accountSnapshot(a,c,now).exposure.unknown,1);
  close(a,'a',1);observeEquity(a,c,now);
  assert.equal(accountSnapshot(a,c,now).exposure.equity,1001);
+});
+
+test('sizing budget excludes open gains and honors remaining portfolio risk',()=>{
+ const a=accountState(),cfg={...c,positionRiskPct:.5,maxPortfolioStopPct:1};
+ assert.equal(sizingBudget(a,cfg,now).lossUsd,5);
+ applyAccount(a,{type:'entry',key:'x',position:{id:'a',entryUsd:100,stopRisk:{available:true,estimatedLossUsd:8}}});
+ assert.equal(sizingBudget(a,cfg,now),null);
+ markExposure(a,'a',{netUsd:100},now);
+ assert.equal(sizingBudget(a,cfg,now).capital,1000);
+ assert.equal(sizingBudget(a,cfg,now).lossUsd,2);
+ markExposure(a,'a',{netUsd:-21},now);
+ assert.equal(sizingBudget(a,cfg,now).lossUsd,0);
+ assert.equal(sizingBudget(a,cfg,now+1001),null);
 });
