@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -540,4 +540,26 @@ test('strict matched absorption mode requires price-matched refill evidence, not
  h.config.matchedAbsorptionOnly=true;
  h.onTrade({p:100.09,q:30,side:'BUY',exchangeAt:12501},12501);
  assert.equal(c.rejectionCounts.matched_absorption_unconfirmed,1);assert.equal(c.signaled,false);
+});
+
+test('contextual reaction profile adapts to completed volatility, spread and trade rate within safety bounds',()=>{
+ const rows=(range,count)=>Array.from({length:60},(_,i)=>({at:i*1000,h:100+range,l:100,c:100,count}));
+ const spreads=Array.from({length:60},(_,i)=>({at:i*1000,spread:.01}));
+ const slow=contextualReactionProfile(rows(.04,2),spreads,60000),fast=contextualReactionProfile(rows(.2,40),spreads,60000);
+ assert.equal(slow.ready,true);assert.equal(slow.minRebound,.06);assert.equal(slow.maxBreak,.12);assert.equal(slow.maxWindowMs,4000);
+ assert.equal(fast.minRebound,.12);assert.equal(fast.maxBreak,.25);assert.equal(fast.maxWindowMs,1500);assert.equal(fast.maxChase,.25);
+ assert.equal(fast.spreadLimit,.025);
+ const contaminated=contextualReactionProfile([...rows(.04,2),{at:60000,h:200,l:100,c:100,count:10000}],[...spreads,{at:60000,spread:10}],60001);
+ assert.equal(contaminated.minRebound,slow.minRebound);assert.equal(contaminated.tradeRate,slow.tradeRate);
+ const missing=contextualReactionProfile(rows(.04,2),[],60000);
+ assert.equal(missing.ready,false);assert.equal(missing.maxBreak,.25);assert.equal(missing.maxWindowMs,3000);
+});
+test('contextual penetration and spread thresholds remain frozen until delayed execution',()=>{
+ const run=replaySweep(true),c=[...run.h.contacts.values()][0];
+ c.profile={...c.profile,maxBreak:.12};c.worst=-.13;
+ run.book(100.09,12650);assert.equal(run.h.pos,null);assert.ok(run.events.some(e=>e.reason==='breakthrough_after_signal'));
+ const wide=replaySweep(true),w=[...wide.h.contacts.values()][0];
+ w.profile={...w.profile,spreadLimit:.025};
+ wide.h.onBook(normalizeBook([[100.08,100],[99.98,100],[99.95,100]],[[100.12,100]],12650,12650),12650);
+ assert.equal(wide.h.pos,null);assert.ok(wide.events.some(e=>e.reason==='spread_after_signal'));
 });
