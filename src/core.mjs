@@ -671,7 +671,8 @@ export class Hunter{
       if(o.plan){
         const best=long?this.book.bids[0][0]:this.book.asks[0][0];
         if(long?best<=o.stop:best>=o.stop){this.log('order_rejected',{id:o.id,reason:'stop_already_crossed',order:o,stopRisk});return}
-        if((this.config.maxEstimatedStopLossPct??0)>0&&(!stopRisk?.available||stopRisk.estimatedLossPct>this.config.maxEstimatedStopLossPct)){
+        if(!stopRisk?.available){this.log('order_rejected',{id:o.id,reason:'exit_depth_unavailable',order:o,stopRisk});return}
+        if((this.config.maxEstimatedStopLossPct??0)>0&&stopRisk.estimatedLossPct>this.config.maxEstimatedStopLossPct){
           this.log('order_rejected',{id:o.id,reason:'estimated_stop_risk',order:o,stopRisk});return;
         }
       }
