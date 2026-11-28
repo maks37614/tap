@@ -89,6 +89,12 @@ export function sweep(book,side,quantity){
   }
   return {qty,usd,avg:qty?usd/qty:null,levels,bookAt:book.at,exchangeAt:book.exchangeAt};
 }
+export function stressFill(fill,side,impactBps=0){
+  if(!fill.avg||!fill.qty)return {...fill,impactUsd:0,observedAvg:fill.avg};
+  const factor=1+(side==='BUY'?1:-1)*impactBps/10000;
+  const usd=fill.usd*factor;
+  return {...fill,observedAvg:fill.avg,observedUsd:fill.usd,avg:usd/fill.qty,usd,impactUsd:Math.abs(usd-fill.usd),impactBps};
+}
 export function depthMetrics(book,level){
   const rows=level.side==='LONG'?book.bids:book.asks;
   const nearby=rows.filter(([p])=>Math.abs(pct(p,level.p))<=0.15);
@@ -99,13 +105,12 @@ export function depthMetrics(book,level){
 }
 // Approach excursions are recorded only from received trades, never from a future candle.
 export function updateApproach(a,d,now){
-  if(d<a.low){a.low=d;a.high=d;a.lowAt=now;return}
   if(d>a.high)a.high=d;
   const bounce=a.high-a.low;
   if(bounce>=0.035&&d<=a.low+0.012&&now-a.lowAt>=50){
     a.bounces.push({size:bounce,at:now});if(a.bounces.length>8)a.bounces.shift();
     a.high=d;a.low=d;a.lowAt=now;
-  }
+  }else if(d<a.low){a.low=d;a.high=d;a.lowAt=now}
 }
 export function compression(a){
   const b=a.bounces??[],x=b.slice(-3);
@@ -156,6 +161,7 @@ export class Hunter{
     if(!book||Math.abs(now-book.exchangeAt)>2500){this.reset('invalid_or_stale_book');return}
     this.book=book;
     if(this.blocked)return;
+    for(const [id,a] of this.approaches)if(now-(a.lastAt??a.at)>30000){this.approaches.delete(id);this.armed.delete(id);this.log('approach_aborted',{levelId:id,reason:'inactive_approach'})}
     for(const c of this.contacts.values()){
       if(now-c.at>60000){this.finishContact(c);continue}
       const d=depthMetrics(book,c.level);c.minDepth=Math.min(c.minDepth,d.nearUsd);c.maxDepth=Math.max(c.maxDepth,d.nearUsd);c.depthUpdates++;
@@ -188,7 +194,7 @@ export class Hunter{
       if(distance<-0.25){this.consume(l,now);this.log('level_skipped',{level:l,reason:'rapid_through_level',price:t.p});continue}
       let ap=this.approaches.get(l.id);
       if(!ap){ap={at:now,price:t.p,minDistance:distance,depth:depthMetrics(this.book,l),ticks:0,low:distance,high:distance,lowAt:now,bounces:[]};this.approaches.set(l.id,ap);this.log('approach',{level:l,distance,price:t.p,depth:ap.depth})}
-      ap.minDistance=Math.min(ap.minDistance,distance);ap.ticks++;updateApproach(ap,distance,now);
+      ap.minDistance=Math.min(ap.minDistance,distance);ap.ticks++;ap.lastAt=now;updateApproach(ap,distance,now);
       if(distance>0.03)continue;
       this.consume(l,now);
       if(this.contacts.size>=32){this.log('level_skipped',{level:l,reason:'contact_capacity',price:t.p});continue}
@@ -246,21 +252,21 @@ export class Hunter{
     const o=this.pending;if(!o)return;this.pending=null;
     if(o.kind==='entry'){
       const long=o.side==='LONG',q=this.config.notional/o.signalPrice;
-      const fill=sweep(this.book,long?'BUY':'SELL',q);
+      const side=long?'BUY':'SELL';const fill=stressFill(sweep(this.book,side,q),side,this.config.impactBps??0);
       if(fill.qty<q*(1-1e-9)||!fill.avg||Math.abs(pct(fill.avg,o.signalPrice))>0.20||(long?fill.avg<=o.stop:fill.avg>=o.stop)){
         this.log('order_rejected',{reason:'depth_or_price',order:o,fill});return;
       }
       const drift=pct(fill.avg,o.signalPrice)*(long?1:-1),target=o.target===undefined?undefined:o.target-drift;
       if(o.plan&&(target-o.plan.cost<0.12||target-o.plan.cost<Math.abs(pct(o.stop,fill.avg))+o.plan.cost)){this.log('order_rejected',{reason:'net_room_after_delay',order:o,fill});return}
-      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0};
+      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,impactUsd:fill.impactUsd};
       this.log('entry',{position:this.pos,order:o,fill,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
     }else if(this.pos){
-      const p=this.pos,fill=sweep(this.book,p.side==='LONG'?'SELL':'BUY',p.remaining);
-      p.remaining=Math.max(0,p.remaining-fill.qty);p.exitUsd+=fill.usd;
+      const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',fill=stressFill(sweep(this.book,side,p.remaining),side,this.config.impactBps??0);
+      p.remaining=Math.max(0,p.remaining-fill.qty);p.exitUsd+=fill.usd;p.impactUsd=(p.impactUsd??0)+fill.impactUsd;
       this.log('exit_fill',{id:p.id,fill,remaining:p.remaining,reason:o.reason});
       if(p.remaining>p.qty*1e-9){this.pending={...o,due:now+this.config.latency};return}
       const gross=(p.exitUsd-p.entryUsd)*(p.side==='LONG'?1:-1),fees=(p.exitUsd+p.entryUsd)*this.config.feeBps/10000;
-      this.log('closed',{id:p.id,reason:o.reason,gross,fees,net:gross-fees,position:p});this.pos=null;
+      this.log('closed',{id:p.id,reason:o.reason,gross,fees,impactUsd:p.impactUsd,net:gross-fees,position:p});this.pos=null;
     }
   }
 }
