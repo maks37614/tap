@@ -11,3 +11,13 @@ test('audit restores only recent consumed levels and retains unmatched entries',
   assert.equal(state.open.size,1);assert.equal(state.open.get('x').key,'binance:A');
   assert.equal(state.consumed.get('binance:A').size,1);assert.ok(state.consumed.get('binance:A').has('l'));
 });
+
+test('audit replays each partial exit once into remaining position state',()=>{
+ const state={open:new Map(),consumed:new Map(),invalid:0},now=200000000;
+ reduceAudit(state,{type:'entry',key:'x',position:{id:'a',qty:2,remaining:2,entryUsd:200,exitUsd:0,impactUsd:0}},now);
+ reduceAudit(state,{type:'exit_fill',key:'x',id:'a',fill:{qty:1,usd:101,impactUsd:0.03},remaining:1},now);
+ assert.equal(state.open.get('a').position.remaining,1);
+ assert.equal(state.open.get('a').position.exitUsd,101);
+ reduceAudit(state,{type:'exit_fill',key:'x',id:'a',fill:{qty:1,usd:101,impactUsd:0.03},remaining:1},now);
+ assert.equal(state.invalid,1);assert.equal(state.open.get('a').position.exitUsd,101);
+});
