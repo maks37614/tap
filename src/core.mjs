@@ -41,6 +41,25 @@ export function sessionLevels(rows,now=Date.now()){
   }
   return out;
 }
+// A finer time frame can invalidate a seemingly intact higher-time-frame level.
+// Partial history is explicitly marked; never infer zero touches from missing candles.
+export function reviewLevel(level,rows,now){
+  const step=300000,start=level.confirmed,end=Math.floor(now/step)*step;
+  if(!Number.isFinite(start)||start>end)return {coverage:'unknown',touches:0,broken:false,lastTouch:null};
+  const c=rows.filter(x=>x.t>=start&&x.t<end),long=level.side==='LONG';
+  const complete=start===end||c.length===(end-start)/step&&c.every((x,i)=>x.t===start+i*step);
+  let touches=0,inside=false,lastTouch=null,previous=null,broken=false;
+  for(const x of c){
+    if(previous!==null&&x.t!==previous+step)inside=false;
+    previous=x.t;
+    const d=pct(long?x.l:x.h,level.p)*(long?1:-1);
+    if(d<-.25){broken=true;break}
+    const near=d<=.08;
+    if(near&&!inside&&(lastTouch===null||x.t-lastTouch>=2*step)){touches++;lastTouch=x.t}
+    inside=near;
+  }
+  return {coverage:complete?'complete':c.length?'partial':'unknown',touches,broken,lastTouch};
+}
 export function levelsFrom(candles,now=Date.now()){
   const out=[];
   for(const [tf,rows] of Object.entries(candles)){
@@ -69,8 +88,17 @@ export function levelsFrom(candles,now=Date.now()){
     }
   }
   out.push(...sessionLevels(candles['5m']??[],now));
+  const fine=closedRows(candles['5m']??[],5,now);
+  const reviewed=out.flatMap(l=>{
+    const review=reviewLevel(l,fine,now);
+    if(review.broken)return [];
+    const touches=Math.max(l.touches,review.touches);
+    const score=Math.max(0,l.score-Math.min(20,Math.max(0,touches-l.touches)*5));
+    if(score<40)return [];
+    return [{...l,touches,score,historyReview:review,lastTouch:Math.max(l.lastTouch??-Infinity,review.lastTouch??-Infinity)===-Infinity?null:Math.max(l.lastTouch??-Infinity,review.lastTouch??-Infinity)}];
+  });
   const result=[];
-  for(const l of out.sort((a,b)=>b.score-a.score)){
+  for(const l of reviewed.sort((a,b)=>b.score-a.score)){
     const existing=result.find(x=>x.side===l.side&&Math.abs(pct(l.p,x.p))<0.12);
     if(existing){if(!existing.sources.some(x=>x.tf===l.tf&&x.session===l.session))existing.sources.push({tf:l.tf,session:l.session,p:l.p,id:l.id})}
     else result.push({...l,sources:[{tf:l.tf,session:l.session,p:l.p,id:l.id}]});
@@ -176,9 +204,9 @@ export function flowRegime(trades,side,now,window=250){
 }
 export function executableMark(book,p,config){
   const side=p.side==='LONG'?'SELL':'BUY',dir=p.side==='LONG'?1:-1;
-  const fill=stressFill(sweep(book,side,p.remaining),side,config.impactBps??0);
+  const fill=stressFill(sweep(book,side,p.remaining),side,p.impactBps??config.impactBps??0);
   if(fill.qty<p.remaining*(1-1e-9)||!fill.avg)return null;
-  const exitUsd=p.exitUsd+fill.usd,fees=(p.entryUsd+exitUsd)*(config.feeBps??0)/10000;
+  const exitUsd=p.exitUsd+fill.usd,fees=(p.entryUsd+exitUsd)*(p.feeBps??config.feeBps??0)/10000;
   return {price:fill.avg,netUsd:dir*(exitUsd-p.entryUsd)-fees,netPct:100*(dir*(exitUsd-p.entryUsd)-fees)/p.entryUsd,fill};
 }
 // Receive-time one-second bars from accepted public trade prints. No synthetic gap bars.
@@ -242,6 +270,8 @@ export class Hunter{
     const active=new Set(levels.map(l=>l.id));
     for(const id of this.armed)if(!active.has(id))this.armed.delete(id);
     for(const id of this.approaches.keys())if(!active.has(id))this.approaches.delete(id);
+    if(this.pending?.kind==='entry'&&this.pending.levelId&&!active.has(this.pending.levelId)){this.log('order_rejected',{id:this.pending.id,reason:'level_invalidated',order:this.pending});this.pending=null}
+    for(const c of this.contacts.values())if(!active.has(c.level.id))c.invalidated=true;
     this.log('levels',{levels});
   }
   setEligibility(e,now=Date.now()){
@@ -249,9 +279,9 @@ export class Hunter{
     if(!this.marketAllowed(now)){this.armed.clear();this.approaches.clear()}
   }
   marketAllowed(now){return !this.config.marketFilter||(this.eligibility?.allowed===true&&now<this.eligibility.until)}
-  freshBook(now){return this.book&&now-this.book.at<=1000&&Math.abs(now-this.book.exchangeAt)<=2500}
+  freshBook(now){return this.book&&now>=this.book.at&&now-this.book.at<=1000&&Math.abs(now-this.book.exchangeAt)<=2500}
   fresh(now){
-    return this.freshBook(now)&&this.lastTrade&&now-this.lastTrade.at<=1500&&Math.abs(now-this.lastTrade.exchangeAt)<=2500;
+    return this.freshBook(now)&&this.lastTrade&&now>=this.lastTrade.at&&now-this.lastTrade.at<=1500&&Math.abs(now-this.lastTrade.exchangeAt)<=2500;
   }
   seen(l,now){return this.used.has(l.id)||this.usedZones.some(z=>z.side===l.side&&now-z.at<86400000&&Math.abs(pct(l.p,z.p))<0.12)}
   consume(l,now){this.used.add(l.id);this.usedZones=this.usedZones.filter(z=>now-z.at<86400000);this.usedZones.push({side:l.side,p:l.p,at:now});this.armed.delete(l.id);this.approaches.delete(l.id)}
@@ -360,7 +390,7 @@ export class Hunter{
     c.peak=Math.max(c.peak,move);c.worst=Math.min(c.worst,move);
     c.lastAt=now;c.lastPrice=t.p;c.tradeCount++;
     if(t.side===(long?'SELL':'BUY')){c.postAdverse+=t.usd;if(t.anomalous)c.largeAdverse+=t.usd;if(Math.abs(move)<=0.15){c.depthAdverse+=t.usd;c.nearAdverseUsd+=t.usd;c.tradedAtPrices.set(t.p,(c.tradedAtPrices.get(t.p)??0)+t.q)}}else {c.postFavorable+=t.usd;if(t.anomalous)c.largeFavorable+=t.usd}
-    if(c.signaled||age>c.profile.maxWindowMs||age<100||!this.marketAllowed(now)||this.config.researchAllowed?.()===false)return;
+    if(c.signaled||c.invalidated||age>c.profile.maxWindowMs||age<100||!this.marketAllowed(now)||this.config.researchAllowed?.()===false)return;
     if(!this.fresh(now)){c.rejectionCounts.stale_book=(c.rejectionCounts.stale_book??0)+1;return}
     const flow=this.flow(l,250,now),depth=depthMetrics(this.book,l),base=median(this.baseline);
     const evidence={rebound,move,flow,depth,windows:Object.fromEntries([100,250,500,1000].map(ms=>[ms,this.flow(l,ms,now)])),baseline:base,spread:this.book.spread,depthUpdates:c.depthUpdates,minDepth:c.minDepth,maxDepth:c.maxDepth,postAdverse:c.postAdverse,postFavorable:c.postFavorable,approachMs:c.at-c.approach.at,bookAgeMs:now-this.book.at,bookExchangeAt:this.book.exchangeAt,tradeExchangeAt:t.exchangeAt,adverseProgressPct:c.worst,wallRatio:depth.wallRatio};
@@ -394,7 +424,7 @@ export class Hunter{
     if(this.config.mode==='paper'){
       if((this.config.minQuality??0)>evidence.quality.score){this.log('order_rejected',{id:c.id,reason:'quality_threshold',quality:evidence.quality});return}
       if(this.pos||this.pending){this.log('order_rejected',{id:c.id,reason:'symbol_busy'});return}
-      this.pending={kind:'entry',id:c.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null,levelPrice:l.p,contactAt:c.at,signalAt:now,quality:evidence.quality,profile:c.profile};
+      this.pending={kind:'entry',id:c.id,levelId:l.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null,levelPrice:l.p,contactAt:c.at,signalAt:now,quality:evidence.quality,profile:c.profile};
     }
   }
   closePosition(reason,p){
@@ -410,7 +440,7 @@ export class Hunter{
       if(fill.qty<q*(1-1e-9)||!fill.avg||Math.abs(pct(fill.avg,o.signalPrice))>0.20||(long?fill.avg<=o.stop:fill.avg>=o.stop)){
         this.log('order_rejected',{reason:'depth_or_price',order:o,fill});return;
       }
-      const drift=pct(fill.avg,o.signalPrice)*(long?1:-1),target=o.target===undefined?undefined:o.target-drift;
+      const dir=long?1:-1,targetPrice=o.target===undefined?undefined:o.signalPrice*(1+dir*o.target/100),target=targetPrice===undefined?undefined:dir*pct(targetPrice,fill.avg);
       if(o.plan&&(target-o.plan.cost<0.12||target-o.plan.cost<Math.abs(pct(o.stop,fill.avg))+o.plan.cost)){this.log('order_rejected',{reason:'net_room_after_delay',order:o,fill});return}
       const denied=this.config.entryGuard?.(this.key,fill.usd,now);
       if(denied){this.log('order_rejected',{id:o.id,reason:denied,order:o,fill});return}
