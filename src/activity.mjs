@@ -34,3 +34,15 @@ export function marketEligibility(ticker,activity,now){
 export function marketCoverage(pool,eligibility,now){
   return pool.filter(s=>{const e=eligibility.get(s);return e?.allowed&&now<e.until});
 }
+
+// Each failed REST request yields a denied result, not an aborted market-wide scan.
+export async function probeMarketBatch(symbols,tickers,fetchRows,clock=Date.now){
+  return Promise.all(symbols.map(async symbol=>{
+    try{
+      const rows=await fetchRows(symbol),now=clock();
+      return {symbol,failed:false,eligibility:marketEligibility(tickers.get(symbol),minuteActivity(rows,now),now)};
+    }catch{
+      return {symbol,failed:true,eligibility:{allowed:false,reason:'av_probe_failed',until:0}};
+    }
+  }));
+}
