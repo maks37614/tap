@@ -31,6 +31,7 @@ export function makeReplay(emit,options={}){
     }
     const h=hunters.get(e.key);if(!h)throw Error('Missing symbol seed: '+e.key);
     switch(e.kind){
+      case 'eligibility':h.setEligibility(e.eligibility,e.at);break;
       case 'levels':h.setLevels(e.levels,e.at);break;
       case 'reset':h.reset(e.reason,e.at);break;
       case 'book':h.onBook(e.book,e.at);break;
