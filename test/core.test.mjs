@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -607,4 +607,34 @@ test('standalone observation aborts on feed reset rather than manufacturing outc
  for(const [p,t] of [[100.1,1000],[100,1100]]){h.onBook(normalizeBook([[p-.01,10]],[[p+.01,10]],t,t),t);h.onTrade({p,q:1,side:'SELL',exchangeAt:t},t)}
  assert.equal(h.standalone.active.size,1);h.reset('gap',1200);
  assert.equal(h.standalone.active.size,0);assert.ok(events.some(e=>e.type==='standalone_aborted'));assert.ok(!events.some(e=>e.type==='standalone_outcome'));
+});
+
+test('exact wall replenishment tracks only adverse prints at the precise price in valid depth intervals',()=>{
+ const book=(q,at)=>normalizeBook([[100,q],[99.99,1]],[[100.01,10]],at,at);
+ const w=new WallStudy('LONG',100,book(3000,1000));
+ w.trade({p:100,q:1000,side:'SELL',exchangeAt:1050});
+ w.trade({p:99.99,q:9999,side:'SELL',exchangeAt:1050});
+ w.trade({p:100,q:9999,side:'BUY',exchangeAt:1050});
+ w.book(book(2900,1100));
+ w.trade({p:100,q:1000,side:'SELL',exchangeAt:1150});w.book(book(2800,1200));
+ const x=w.snapshot();assert.equal(x.matchedUsd,200000);assert.equal(x.refillUsd,180000);
+ assert.equal(x.refillCycles,2);assert.equal(x.state,'repeated_refill_proxy');assert.equal(x.unexplainedUsd,0);
+});
+test('wall depletion distinguishes supported reduction from unknown execution and loss of visibility',()=>{
+ const b=(q,at)=>normalizeBook([[100.01,1],...(q?[[100,q]]:[]),[99.99,1]],[[100.02,10]],at,at);
+ const a=new WallStudy('LONG',100,b(3000,1000));a.trade({p:100,q:2900,side:'SELL',exchangeAt:1050});a.book(b(100,1100));
+ assert.equal(a.snapshot().state,'trade_supported_depletion');
+ const w=new WallStudy('LONG',100,b(3000,1000));w.book(b(0,1100));assert.equal(w.snapshot().state,'unexplained_reduction');
+ assert.equal(exactPriceDepth(b(0,1100),'LONG',100),0);
+ const outside=normalizeBook([[99.99,10],[99.98,10]],[[100.01,10]],1200,1200);
+ w.book(outside);assert.equal(w.snapshot().state,'outside_visible_depth');assert.equal(w.snapshot().currentUsd,null);
+});
+test('wall study rejects late or future trades, interval gaps and mirrors short',()=>{
+ const b=(q,at)=>normalizeBook([[99.99,10]],[[100,q],[100.01,1]],at,at);
+ const w=new WallStudy('SHORT',100,b(3000,1000));
+ w.trade({p:100,q:100,side:'BUY',exchangeAt:1000});w.trade({p:100,q:200,side:'BUY',exchangeAt:1150});
+ w.book(b(3000,1100));assert.equal(w.snapshot().lateUsd,10000);assert.equal(w.snapshot().pendingUsd,20000);assert.equal(w.snapshot().matchedUsd,0);
+ w.book(b(3000,1200));assert.equal(w.snapshot().matchedUsd,20000);
+ w.trade({p:100,q:500,side:'BUY',exchangeAt:1500});w.book(b(3000,2000));
+ assert.equal(w.snapshot().unknownUsd,50000);assert.equal(w.snapshot().state,'insufficient');
 });
