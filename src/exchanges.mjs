@@ -1,11 +1,17 @@
 import {normalizeBook,frames} from './core.mjs';
 const hosts={binance:'https://fapi.binance.com',bybit:'https://api.bybit.com'};
+const cooldown=new Map();
 export async function get(venue,path){
+  if(Date.now()<(cooldown.get(venue)??0))throw Error(venue+' REST cooldown');
   const r=await fetch(hosts[venue]+path,{signal:AbortSignal.timeout(12000)});
+  if(r.status===429||r.status===418){
+    const seconds=Number(r.headers.get('retry-after')??60);
+    cooldown.set(venue,Date.now()+1000*Math.max(60,Number.isFinite(seconds)?seconds:60,r.status===418?300:0));
+  }
   if(!r.ok)throw Error(venue+' HTTP '+r.status);
   const x=await r.json();if(venue==='bybit'&&x.retCode!==0)throw Error(x.retMsg);return x;
 }
-export async function universe(venue,min,max){
+export async function universeRows(venue,min){
   let rows;
   if(venue==='binance'){
     const info=await get(venue,'/fapi/v1/exchangeInfo');
@@ -17,8 +23,9 @@ export async function universe(venue,min,max){
     for(const x of r.list)if(x.status==='Trading'&&x.contractType==='LinearPerpetual'&&x.settleCoin==='USDT')valid.add(x.symbol);cursor=r.nextPageCursor||''}while(cursor);
     rows=(await get(venue,'/v5/market/tickers?category=linear')).result.list.filter(x=>valid.has(x.symbol)).map(x=>[x.symbol,+x.turnover24h]);
   }
-  return rows.filter(x=>x[1]>=min).sort((a,b)=>b[1]-a[1]).slice(0,max).map(x=>x[0]);
+  const at=Date.now();return rows.filter(x=>Number.isFinite(x[1])&&x[1]>=min).sort((a,b)=>b[1]-a[1]).map(([symbol,quoteVolume])=>({symbol,quoteVolume,at}));
 }
+export async function universe(venue,min,max=Infinity){return (await universeRows(venue,min)).slice(0,max).map(x=>x.symbol)}
 export async function activityHistory(venue,symbol){
   const rows=venue==='binance'?await get(venue,'/fapi/v1/klines?symbol='+symbol+'&interval=1m&limit=8'):
     (await get(venue,'/v5/market/kline?category=linear&symbol='+symbol+'&interval=1&limit=8')).result.list;
