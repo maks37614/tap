@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {Hunter,levelsFrom} from './core.mjs';
 import {universeRows,history,feed,activityHistory} from './exchanges.mjs';
 import {createBinancePool} from './binance-pool.mjs';
-import {readAuditState,reduceAudit} from './audit.mjs';
+import {readAuditState,reduceAudit,pruneConsumed} from './audit.mjs';
 import {probeMarketBatch,marketCoverage,MARKET_MIN_VOLUME,MARKET_MIN_AV} from './activity.mjs';
 import {entryGuard,accountSnapshot,markExposure,observeEquity,sizingBudget} from './account.mjs';
 import {createTape} from './tape.mjs';
@@ -63,11 +63,11 @@ if(env.DASHBOARD!=='0'){
   const server=serveDashboard({host:env.DASHBOARD_HOST??'127.0.0.1',port:Math.floor(num('DASHBOARD_PORT',8787,1,65535)),token:env.DASHBOARD_TOKEN??'',chart:id=>view.chart(id),snapshot:()=>{
     const now=Date.now();return {at:now,mode:config.mode,startBalance:risk.startBalance,account:accountSnapshot(prior.account,risk,now),auditInvalid:prior.invalid+prior.account.invalid,
       symbols:[...liveHunters.values()].map(h=>symbolStatus(h,now)).sort((a,b)=>a.key.localeCompare(b.key)),
-      positions:[...prior.open].map(([id,row])=>({...row,unresolved:prior.account.open.get(id)?.unresolved??true})),market:[...marketScans.values()].map(m=>({...m,loadedNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)).length,liveNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)&&h.fresh(now)&&!h.blocked).length})),view:view.snapshot(),diagnostics:{...diag.snapshot(),binance:binancePool.stats()},storage:{...storage,latched:storageLatch}};
+      positions:[...prior.open].map(([id,row])=>{const {chart,...position}=row.position;return {key:row.key,position,unresolved:prior.account.open.get(id)?.unresolved??true}}),market:[...marketScans.values()].map(m=>({...m,loadedNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)).length,liveNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)&&h.fresh(now)&&!h.blocked).length})),view:view.snapshot(),diagnostics:{...diag.snapshot(),binance:binancePool.stats()},storage:{...storage,latched:storageLatch}};
   },onError:e=>emit({type:'error',key:'dashboard',at:Date.now(),reason:e.message})});
   stops.push(()=>{server.close();server.closeAllConnections()});
 }
-refreshers.push(setInterval(()=>emit({type:'account_snapshot',at:Date.now(),account:accountSnapshot(prior.account,risk)}),60000));
+refreshers.push(setInterval(()=>{const now=Date.now();pruneConsumed(prior,now);emit({type:'account_snapshot',at:now,account:accountSnapshot(prior.account,risk)})},60000));
 async function launch(v,recoveryOnly=false){
   const hunters=new Map(),feeds=new Map(),loaded=new Map(),eligibility=new Map(),tickers=new Map(),retryHistory=new Map();
   let scanning=false,reconciling=false,pool=[];
