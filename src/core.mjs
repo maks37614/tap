@@ -2,13 +2,53 @@ import {randomUUID} from 'node:crypto';
 export const pct=(p,q)=>(p/q-1)*100;
 const median=a=>{const s=[...a].sort((a,b)=>a-b);return s.length?s[Math.floor(s.length/2)]:0};
 export const frames={'5m':5,'15m':15,'1h':60,'4h':240,'1d':1440};
+function closedRows(rows,mins,now){
+  return [...new Map(rows.filter(x=>[x.t,x.h,x.l,x.c].every(Number.isFinite)&&x.t+mins*60000<=now&&x.l>0&&x.h>=x.l&&x.c>=x.l&&x.c<=x.h).map(x=>[x.t,x])).values()].sort((a,b)=>a.t-b.t);
+}
+const sessions=[{name:'London',tz:'Europe/London',start:480,end:990},{name:'NewYork',tz:'America/New_York',start:570,end:960}].map(x=>({...x,fmt:new Intl.DateTimeFormat('en-CA',{timeZone:x.tz,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})}));
+export function sessionLevels(rows,now=Date.now()){
+  const c=closedRows(rows,5,now),out=[];
+  for(const session of sessions){
+    const groups=new Map();
+    for(const x of c){
+      const p=Object.fromEntries(session.fmt.formatToParts(x.t).map(x=>[x.type,x.value]));
+      const m=+p.hour*60 + +p.minute;
+      if(m<session.start||m>=session.end)continue;
+      const date=p.year+'-'+p.month+'-'+p.day;
+      if(!groups.has(date))groups.set(date,[]);
+      groups.get(date).push({...x,m});
+    }
+    for(const [date,g] of groups){
+      if(g.length!==(session.end-session.start)/5||g.some((x,i)=>x.m!==session.start+5*i))continue;
+      const end=g.at(-1).t+300000;
+      if(end>now||now-end>3*86400000)continue;
+      const hi=Math.max(...g.map(x=>x.h)),lo=Math.min(...g.map(x=>x.l));
+      for(const side of ['LONG','SHORT']){
+        const long=side==='LONG',p=long?lo:hi;
+        const after=c.filter(x=>x.t>=end);
+        if(after.some(x=>long?x.c<p*0.997:x.c>p*1.003))continue;
+        let touches=0,inside=false,lastTouch=null;
+        for(const x of after){
+          const near=long?x.l<=p*1.0008:x.h>=p*0.9992;
+          if(near&&!inside&&(lastTouch===null||x.t-lastTouch>=600000)){touches++;lastTouch=x.t}
+          inside=near;
+        }
+        const reaction=Math.abs(pct(hi,lo));
+        const score=Math.max(0,Math.min(100,65+Math.min(10,reaction*2)-touches*5));
+        if(score>=40)out.push({id:'session:'+session.name+':'+date+':'+side,tf:'session',session:session.name,side,p,score,touches,reaction,created:g[0].t,confirmed:end,lastTouch});
+      }
+    }
+  }
+  return out;
+}
 export function levelsFrom(candles,now=Date.now()){
   const out=[];
   for(const [tf,rows] of Object.entries(candles)){
     const mins=frames[tf]; if(!mins)continue;
-    const c=rows.filter(x=>x.t+mins*60000<=now && x.l>0 && x.h>=x.l).sort((a,b)=>a.t-b.t);
+    const c=closedRows(rows,mins,now);
     for(let i=2;i<c.length-3;i++){
       const x=c[i], adjacent=[...c.slice(i-2,i),...c.slice(i+1,i+3)];
+      if(c.slice(i-2,i+4).some((y,j,a)=>j&&y.t-a[j-1].t!==mins*60000))continue;
       for(const side of ['LONG','SHORT']){
         const long=side==='LONG', p=long?x.l:x.h;
         if(!adjacent.every(y=>long?y.l>p:y.h<p))continue;
@@ -24,10 +64,11 @@ export function levelsFrom(candles,now=Date.now()){
         if(broken)continue;
         const age=(now-x.t)/(mins*60000);
         const score=Math.max(0,Math.min(100,({5:25,15:35,60:55,240:70,1440:80}[mins])+Math.min(15,reaction*4)-Math.min(20,touches*5)-Math.min(12,age/35)));
-        if(score>=40)out.push({id:tf+':'+x.t+':'+side,tf,side,p,score,touches,reaction,created:x.t});
+        if(score>=40)out.push({id:tf+':'+x.t+':'+side,tf,side,p,score,touches,reaction,created:x.t,confirmed:c[i+3].t+mins*60000,lastTouch:Number.isFinite(lastTouch)?lastTouch:null});
       }
     }
   }
+  out.push(...sessionLevels(candles['5m']??[],now));
   const result=[];
   for(const l of out.sort((a,b)=>b.score-a.score)){
     if(!result.some(x=>x.side===l.side&&Math.abs(pct(l.p,x.p))<0.12))result.push(l);
