@@ -267,6 +267,26 @@ export function stopRiskEstimate(book,{side,entry,qty,stop,feeBps=6,impactBps=3}
   const net=dir*(exitUsd-entryUsd)-fees;
   return {available:true,stopAlreadyCrossed:long?best<=stop:best>=stop,priceRiskPct:dir*(entry-stop)/entry*100,visibleSlipPct:slip*100,stressedStop,estimatedLossPct:-100*net/entryUsd,estimatedLossUsd:-net,fees,visibleQty:fill.qty,requestedQty:qty};
 }
+// Choose a bounded model quantity against the actual entry book. No order is sent.
+export function sizeByRisk(book,order,config,budget){
+  const max=config.notional,min=config.minNotional??10;
+  if(!budget||![budget.lossUsd,budget.notionalUsd,max,min,order.signalPrice].every(Number.isFinite)||budget.lossUsd<=0||budget.notionalUsd<min||max<min||min<=0||order.signalPrice<=0)return null;
+  const long=order.side==='LONG',side=long?'BUY':'SELL',upper=Math.min(max,budget.notionalUsd);
+  function candidate(q){
+    const fill=stressFill(sweep(book,side,q),side,config.impactBps??0);
+    if(!fill.avg||fill.qty<q*(1-1e-9)||fill.usd>upper)return null;
+    const risk=stopRiskEstimate(book,{side:order.side,entry:fill.avg,qty:fill.qty,stop:order.stop,feeBps:config.feeBps??6,impactBps:config.impactBps??0});
+    if(!risk?.available||risk.stopAlreadyCrossed||risk.estimatedLossUsd<0||risk.estimatedLossUsd>budget.lossUsd)return null;
+    return {qty:q,fill,risk};
+  }
+  let lo=0,hi=upper/order.signalPrice,best=null;
+  for(let i=0;i<24;i++){
+    const q=i===0?hi:(lo+hi)/2,x=candidate(q);
+    if(x){best=x;lo=q;if(i===0)break}else hi=q;
+  }
+  if(!best||best.fill.usd<min)return null;
+  return {...best,budget:{...budget},maxNotional:upper};
+}
 export function executableMark(book,p,config){
   const side=p.side==='LONG'?'SELL':'BUY',dir=p.side==='LONG'?1:-1;
   const fill=stressFill(sweep(book,side,p.remaining),side,p.impactBps??config.impactBps??0);
@@ -607,7 +627,7 @@ export class Hunter{
     const o=this.pending;if(!o)return;this.pending=null;
     if(o.kind==='entry'){
       if(!this.marketAllowed(now)){this.log('order_rejected',{reason:'market_filter',order:o});return}
-      const long=o.side==='LONG',q=this.config.notional/o.signalPrice;
+      const long=o.side==='LONG';let q=this.config.notional/o.signalPrice;
       if(o.levelId){
         const c=this.contacts.get(o.id),l=this.levels.find(l=>l.id===o.levelId),mark=long?this.book.bids[0][0]:this.book.asks[0][0];
         const distance=l?pct(mark,l.p)*(long?1:-1):null;
@@ -615,7 +635,14 @@ export class Hunter{
         const reason=!c||c.invalidated||!l?'level_invalidated':c.worst<-.25?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>.06?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':flowRegime(this.trades,o.side,now).reversal?'flow_reversed_after_signal':null;
         if(reason){this.log('order_rejected',{id:o.id,reason,order:o,executionEvidence:{distance,depth,spread:this.book.spread}});return}
       }
-      const side=long?'BUY':'SELL';const fill=stressFill(sweep(this.book,side,q),side,this.config.impactBps??0);
+      const side=long?'BUY':'SELL';
+      let sizing=null;
+      if(this.config.dynamicSizing){
+        sizing=sizeByRisk(this.book,o,this.config,this.config.sizingBudget?.(now));
+        if(!sizing){this.log('order_rejected',{id:o.id,reason:'dynamic_size_unavailable',order:o});return}
+        q=sizing.qty;
+      }
+      const fill=sizing?.fill??stressFill(sweep(this.book,side,q),side,this.config.impactBps??0);
       if(fill.qty<q*(1-1e-9)||!fill.avg||Math.abs(pct(fill.avg,o.signalPrice))>0.20||(long?fill.avg<=o.stop:fill.avg>=o.stop)){
         this.log('order_rejected',{reason:'depth_or_price',order:o,fill});return;
       }
@@ -632,7 +659,7 @@ export class Hunter{
       }
       const denied=this.config.entryGuard?.(this.key,fill.usd,now,stopRisk);
       if(denied){this.log('order_rejected',{id:o.id,reason:denied,order:o,fill});return}
-      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',stopRisk,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
+      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',stopRisk,sizing:sizing?{mode:'risk',budget:sizing.budget,maxNotional:sizing.maxNotional,actualNotional:fill.usd}:null,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
       this.log('entry',{position:this.pos,order:o,fill,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
     }else if(this.pos){
       const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',fill=stressFill(sweep(this.book,side,p.remaining),side,p.impactBps??this.config.impactBps??0);
