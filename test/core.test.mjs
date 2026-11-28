@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -157,4 +157,30 @@ test('zero remaining recovery settles recorded fills without inventing more fill
  h.onBook(normalizeBook([[50,10]],[[51,10]],2100,2100),2100);
  assert.equal(events.filter(e=>e.type==='exit_fill').length,0);
  assert.ok(Math.abs(events.find(e=>e.type==='closed').net-(2-402*.0006))<1e-9);
+});
+
+test('received-trade candles preserve OHLC and gaps without synthetic prices',()=>{
+ const bars=[];appendTradeBar(bars,{p:100,q:2},1000);appendTradeBar(bars,{p:101,q:3},1500);appendTradeBar(bars,{p:99,q:1},4000);
+ assert.equal(bars.length,2);assert.equal(bars[0].h,101);assert.equal(bars[0].usd,503);assert.equal(bars[1].at,4000);
+ appendTradeBar(bars,{p:77,q:1},2000);assert.equal(bars.length,2);
+ appendTradeBar(bars,{p:102,q:1},5000,2);assert.equal(bars[0].at,4000);
+});
+test('absorption speed requires baseline, repeated same-price replenishment and limited progress',()=>{
+ const c={at:1000,nearAdverseUsd:1000,worst:-.03,wallFlow:{replenished:600},matchedRefillCycles:2};
+ assert.ok(absorptionSpeed(c,1000,1250).rapidAbsorptionProxy);
+ assert.equal(absorptionSpeed(c,0,1250).rapidAbsorptionProxy,false);
+ assert.equal(absorptionSpeed({...c,worst:-.2},1000,1250).rapidAbsorptionProxy,false);
+ assert.equal(absorptionSpeed({...c,matchedRefillCycles:1},1000,1250).rapidAbsorptionProxy,false);
+});
+test('model trade stores recorded candles and actual modeled exit fill markers',()=>{
+ const {events,h,book}=replaySweep(true);
+ book(100.09,12650);
+ assert.ok(h.pos.chart.bars.length>0);
+ h.onTrade({p:100.2,q:2,side:'BUY',exchangeAt:13000},13000);
+ h.pending={kind:'exit',due:13150,reason:'test'};
+ book(100.3,13150);
+ const p=events.find(e=>e.type==='closed').position;
+ assert.equal(p.chart.fills.length,1);assert.equal(p.chart.fills[0].at,13150);
+ assert.equal(p.chart.bars.at(-1).c,100.2);
+ assert.equal(p.levelPrice,100);
 });
