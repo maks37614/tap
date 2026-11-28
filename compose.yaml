@@ -3,17 +3,11 @@ services:
     build: .
     restart: unless-stopped
     environment:
-      EXCHANGES: ${EXCHANGES:-binance,bybit}
-      MAX_SYMBOLS: ${MAX_SYMBOLS:-12}
-      MIN_VOLUME: ${MIN_VOLUME:-10000000}
       NOTIONAL: ${NOTIONAL:-100}
       FEE_BPS: ${FEE_BPS:-6}
       IMPACT_BPS: ${IMPACT_BPS:-3}
-      ACTIVITY_PROBES: ${ACTIVITY_PROBES:-30}
       ADAPTIVE_REACTION: ${ADAPTIVE_REACTION:-0}
       MIN_QUALITY: ${MIN_QUALITY:-0}
-      MIN_AV1M: ${MIN_AV1M:-0}
-      SCAN_SECONDS: ${SCAN_SECONDS:-120}
       START_BALANCE: ${START_BALANCE:-1000}
       MAX_POSITIONS: ${MAX_POSITIONS:-3}
       DAILY_LOSS_PCT: ${DAILY_LOSS_PCT:-2}
