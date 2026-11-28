@@ -1,4 +1,4 @@
-import {mkdirSync,createWriteStream} from 'node:fs';
+import {mkdirSync,appendFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {Hunter,levelsFrom} from './core.mjs';
 import {universe,history,feed,activityHistory} from './exchanges.mjs';
@@ -8,7 +8,7 @@ import {entryGuard,accountSnapshot} from './account.mjs';
 import {createTape} from './tape.mjs';
 const env=process.env;
 function num(k,d,min,max){const n=Number(env[k]??d);if(!Number.isFinite(n)||n<min||n>max)throw Error('Invalid '+k);return n}
-const config={notional:num('NOTIONAL',100,1,100000),feeBps:num('FEE_BPS',6,0,100),latency:num('LATENCY_MS',150,0,10000),impactBps:num('IMPACT_BPS',3,0,100),mode:env.MODE??'observe'};
+const config={notional:num('NOTIONAL',100,1,100000),feeBps:num('FEE_BPS',6,0,100),latency:num('LATENCY_MS',150,0,10000),impactBps:num('IMPACT_BPS',3,0,100),mode:env.MODE??'observe',recoverPositions:env.RECOVER_POSITIONS==='1'&&(env.MODE??'observe')==='paper'};
 const risk={startBalance:num('START_BALANCE',1000,1,1e9),maxPositions:Math.floor(num('MAX_POSITIONS',3,1,100)),dailyLossPct:num('DAILY_LOSS_PCT',2,0.1,100),drawdownPct:num('DRAWDOWN_PCT',5,0.1,100),feeBps:config.feeBps,impactBps:config.impactBps};
 if(!['observe','paper'].includes(config.mode))throw Error('MODE must be observe or paper');
 const max=Math.floor(num('MAX_SYMBOLS',12,1,40)),min=num('MIN_VOLUME',10000000,0,1e12);
@@ -21,19 +21,25 @@ const auditFile=join(dir,'events.ndjson');
 const prior=await readAuditState(auditFile);
 if((prior.invalid||prior.account.invalid)&&config.mode==='paper')throw Error('Audit/account invalid; review before paper trading');
 const blockedKeys=new Set([...prior.open.values()].map(x=>x.key));
-const log=createWriteStream(auditFile,{flags:'a'});
 let stopping=false;const stops=[],refreshers=[];
-log.on('error',e=>{console.error(e);process.exit(1)});
-function emit(e){reduceAudit(prior,e,Date.now());if(e.type==='unresolved'&&e.key)blockedKeys.add(e.key);const line=JSON.stringify(e);if(!log.write(line+'\n')&&log.writableLength>8*1024*1024){console.error('Audit backpressure');process.exit(1)}if(['start','feed_disconnect','error','signal','entry','closed','unresolved'].includes(e.type))console.log(line)}
+const durable=new Set(['entry','exit_fill','closed','unresolved','recovery_wait','recovery_resumed']);
+function emit(e){
+  const line=JSON.stringify(e);
+  try{appendFileSync(auditFile,line+'\n',{encoding:'utf8',flush:durable.has(e.type)})}catch(err){console.error('Audit write failed',err);process.exit(1)}
+  reduceAudit(prior,e,Math.max(Date.now(),e.at??0));
+  if(e.type==='unresolved'&&e.key)blockedKeys.add(e.key);
+  if(e.type==='closed'&&e.key&&![...prior.open.values()].some(p=>p.key===e.key))blockedKeys.delete(e.key);
+  if(['start','feed_disconnect','error','signal','entry','closed','unresolved','recovery_resumed'].includes(e.type))console.log(line);
+}
 emit({type:'start',at:Date.now(),config,risk,venues,max,min,priorUnresolved:prior.open.size,invalidAuditRows:prior.invalid,account:accountSnapshot(prior.account,risk)});
-const tape=env.RECORD_TAPE==='1'?createTape(dir,num('TAPE_MAX_MB',256,1,4096)*1024*1024,{config:{...config},risk,observeReplayOnly:true},emit):null;
+const tape=env.RECORD_TAPE==='1'?createTape(dir,num('TAPE_MAX_MB',256,1,4096)*1024*1024,{config:{...config},risk,counterfactualReplay:true},emit):null;
 config.record=tape?.record;
 config.entryGuard=(key,notional,now)=>entryGuard(prior.account,risk,key,notional,now);
 refreshers.push(setInterval(()=>emit({type:'account_snapshot',at:Date.now(),account:accountSnapshot(prior.account,risk)}),60000));
 async function launch(v){
   const hunters=new Map(),feeds=new Map(),loaded=new Map(),activityCache=new Map();let cursor=0;
   let busy=false;
-  const idle=h=>!h.pos&&!h.pending&&!h.contacts.size&&!h.approaches.size;
+  const idle=h=>!h.pos&&!h.recovery&&!h.pending&&!h.contacts.size&&!h.approaches.size;
   function remove(symbol){
     const h=hunters.get(symbol);if(!h||!idle(h))return false;
     feeds.get(symbol)?.();feeds.delete(symbol);hunters.delete(symbol);loaded.delete(symbol);
@@ -41,18 +47,27 @@ async function launch(v){
   }
   async function load(symbol){
     const h=new Hunter(v+':'+symbol,emit,config);
-    const candles=await history(v,symbol);
+    const recoveryRows=[...prior.open.values()].filter(x=>x.key===h.key);
+    let candles={};
+    if(recoveryRows.length&&config.recoverPositions){
+      if(recoveryRows.length!==1)throw Error('Multiple unmatched positions for '+h.key);
+      // Recovery must not wait for historical candle REST requests.
+    }else candles=await history(v,symbol);
     if(stopping)return;
     for(const l of prior.consumed.get(h.key)?.values()??[]){if(Date.now()-l.at>=86400000)continue;h.used.add(l.id);h.usedZones.push({side:l.side,p:l.p,at:l.at})}
-    if(blockedKeys.has(h.key)||[...prior.open.values()].some(x=>x.key===h.key)){h.blocked=true;emit({type:'symbol_quarantined',key:h.key,at:Date.now(),reason:'unmatched_audit_entry'})}
+    if(blockedKeys.has(h.key)||recoveryRows.length){h.blocked=true;emit({type:'symbol_quarantined',key:h.key,at:Date.now(),reason:'unmatched_audit_entry'});if(config.recoverPositions&&recoveryRows.length===1)h.restorePosition(recoveryRows[0].position)}
     config.record?.({kind:'seed',key:h.key,at:Date.now(),used:[...h.used],usedZones:h.usedZones,blocked:h.blocked});
-    h.setLevels(levelsFrom(candles));hunters.set(symbol,h);loaded.set(symbol,Date.now());
+    h.setLevels(levelsFrom(candles));hunters.set(symbol,h);loaded.set(symbol,recoveryRows.length&&config.recoverPositions?0:Date.now());
     feeds.set(symbol,feed(v,[symbol],new Map([[symbol,h]]),emit));
     emit({type:'symbol_added',venue:v,symbol,at:Date.now()});
   }
   async function scan(){
     if(busy||stopping)return;busy=true;
     try{
+      if(config.recoverPositions){
+        const needed=[...new Set([...prior.open.values()].filter(p=>p.key.startsWith(v+':')).map(p=>p.key.slice(v.length+1)))];
+        for(const symbol of needed){if(stopping)return;if(!hunters.has(symbol))try{await load(symbol)}catch(e){emit({type:'error',venue:v,symbol,at:Date.now(),reason:'recovery_load:'+e.message})}}
+      }
       const pool=await universe(v,min,10000);
       if(stopping)return;
       const batch=probeBatch(pool,cursor,probeCount);cursor=batch.cursor;
@@ -91,5 +106,5 @@ async function launch(v){
   refreshers.push(setInterval(scan,scanMs));await scan();
 }
 for(const v of venues)launch(v).catch(e=>{emit({type:'error',venue:v,at:Date.now(),reason:e.message});if(!stopping)process.exitCode=1});
-async function stop(){if(stopping)return;stopping=true;for(const f of stops)f();for(const t of refreshers)clearInterval(t);await tape?.close();log.end(()=>process.exit(0))}
+async function stop(){if(stopping)return;stopping=true;for(const f of stops)f();for(const t of refreshers)clearInterval(t);await tape?.close();process.exit(0)}
 process.on('SIGTERM',stop);process.on('SIGINT',stop);
