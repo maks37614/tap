@@ -43,7 +43,7 @@ config.entryGuard=(key,notional,now)=>prior.invalid?'audit_invalid':entryGuard(p
 const diag=diagnostics();
 stops.push(()=>diag.close());
 if(env.DASHBOARD!=='0'){
-  const server=serveDashboard({host:env.DASHBOARD_HOST??'127.0.0.1',port:Math.floor(num('DASHBOARD_PORT',8787,1,65535)),token:env.DASHBOARD_TOKEN??'',snapshot:()=>{
+  const server=serveDashboard({host:env.DASHBOARD_HOST??'127.0.0.1',port:Math.floor(num('DASHBOARD_PORT',8787,1,65535)),token:env.DASHBOARD_TOKEN??'',chart:id=>view.chart(id),snapshot:()=>{
     const now=Date.now();return {at:now,mode:config.mode,startBalance:risk.startBalance,account:accountSnapshot(prior.account,risk,now),auditInvalid:prior.invalid+prior.account.invalid,
       symbols:[...liveHunters.values()].map(h=>symbolStatus(h,now)).sort((a,b)=>a.key.localeCompare(b.key)),
       positions:[...prior.open].map(([id,row])=>({...row,unresolved:prior.account.open.get(id)?.unresolved??true})),view:view.snapshot(),diagnostics:diag.snapshot()};
