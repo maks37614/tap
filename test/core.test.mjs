@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -304,4 +304,28 @@ test('denied market eligibility invalidates existing contact permanently',()=>{
  assert.ok([...h.contacts.values()].every(c=>c.invalidated));
  h.setEligibility({allowed:true,until:13000},12502);
  assert.ok([...h.contacts.values()].every(c=>c.invalidated));
+});
+
+test('depth attribution does not use late or future prints and carries later timestamps',()=>{
+ const old={at:1000,exchangeAt:900},next={at:1100,exchangeAt:1000};
+ const r=matchDepthInterval([{p:100,q:1,exchangeAt:900},{p:100,q:2,exchangeAt:950},{p:100,q:3,exchangeAt:1050}],old,next);
+ assert.equal(r.lateUsd,100);assert.equal(r.traded.get(100),2);assert.equal(r.matchedWindowUsd,200);assert.equal(r.carry.length,1);
+ const r2=matchDepthInterval(r.carry,next,{at:1200,exchangeAt:1100});
+ assert.equal(r2.traded.get(100),3);
+ const r3=matchDepthInterval(r.carry,next,{at:2000,exchangeAt:1900});
+ assert.equal(r3.valid,false);assert.equal(r3.unknownUsd,300);
+});
+test('pending reaction entry rejects spread widening even when price remains favorable',()=>{
+ const {h,events}=replaySweep(true);
+ h.onBook(normalizeBook([[100.04,100],[99.98,100]],[[100.14,100]],12650,12650),12650);
+ assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='spread_after_signal'));
+});
+test('pending reaction entry rejects loss of reclaimed level',()=>{
+ const {h,events,book}=replaySweep(true);
+ book(99.98,12650);assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='lost_reclaim_after_signal'));
+});
+test('pending reaction entry rejects loss of visible support',()=>{
+ const {h,events}=replaySweep(true);
+ h.onBook(normalizeBook([[100.08,.1],[99.98,.1]],[[100.1,100]],12650,12650),12650);
+ assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='depth_lost_after_signal'));
 });
