@@ -551,7 +551,8 @@ export class Hunter{
       let ap=this.approaches.get(l.id);
       if(!ap){ap={at:now,price:t.p,minDistance:distance,depth:depthMetrics(this.book,l),wallEvidence:this.visibleWalls.near(l,now),ticks:0,low:distance,high:distance,lowAt:now,bounces:[]};this.approaches.set(l.id,ap);this.log('approach',{level:l,distance,price:t.p,depth:ap.depth})}
       ap.minDistance=Math.min(ap.minDistance,distance);ap.ticks++;ap.lastAt=now;updateApproach(ap,distance,now);
-      if(distance>0.03)continue;
+      // A near miss is still an approach, not a consumed test.
+      if(distance>0)continue;
       this.consume(l,now);
       if(this.contacts.size>=32){this.log('level_skipped',{level:l,reason:'contact_capacity',price:t.p});continue}
       const d=depthMetrics(this.book,l);
@@ -589,7 +590,11 @@ export class Hunter{
     if(c.signaled||c.invalidated||age>c.profile.maxWindowMs||age<100||!this.marketAllowed(now)||this.config.researchAllowed?.()===false)return;
     if(!this.fresh(now)){c.rejectionCounts.stale_book=(c.rejectionCounts.stale_book??0)+1;return}
     const flow=this.flow(l,250,now),depth=depthMetrics(this.book,l),base=this.baselineMedian;
-    const evidence={rebound,move,flow,depth,windows:Object.fromEntries([100,250,500,1000].map(ms=>[ms,this.flow(l,ms,now)])),baseline:base,spread:this.book.spread,depthUpdates:c.depthUpdates,minDepth:c.minDepth,maxDepth:c.maxDepth,postAdverse:c.postAdverse,postFavorable:c.postFavorable,approachMs:c.at-c.approach.at,bookAgeMs:now-this.book.at,bookExchangeAt:this.book.exchangeAt,tradeExchangeAt:t.exchangeAt,adverseProgressPct:c.worst,wallRatio:depth.wallRatio};
+    // Only prints received after contact can confirm the reaction. Include the contact-second
+    // stream in preFlow, but never let its favorable prints certify a post-contact reversal.
+    const postFlow={favorable:0,adverse:0};
+    for(const print of this.trades){if(print.at<=c.at||now-print.at>250||now<print.at)continue;postFlow[print.side===(long?'BUY':'SELL')?'favorable':'adverse']+=print.usd}
+    const evidence={rebound,move,flow,postFlow,depth,windows:Object.fromEntries([100,250,500,1000].map(ms=>[ms,this.flow(l,ms,now)])),baseline:base,spread:this.book.spread,depthUpdates:c.depthUpdates,minDepth:c.minDepth,maxDepth:c.maxDepth,postAdverse:c.postAdverse,postFavorable:c.postFavorable,approachMs:c.at-c.approach.at,bookAgeMs:now-this.book.at,bookExchangeAt:this.book.exchangeAt,tradeExchangeAt:t.exchangeAt,adverseProgressPct:c.worst,wallRatio:depth.wallRatio};
     const changes=this.priceSamples.slice(1).map((p,i)=>Math.abs(pct(p,this.priceSamples[i])));
     const plan=reactionPlan({level:l,levels:this.levels,price:t.p,extreme:c.extreme,spread:this.book.spread,feeBps:this.config.feeBps??6,impactBps:this.config.impactBps??3,volatility:median(changes),stopBufferScale:this.config.stopBufferScale??1});
     const pressure=compression(c.approach);
@@ -605,14 +610,14 @@ export class Hunter{
     if(this.baseline.length<10||base<=0)reasons.push('baseline_warmup');
     if(c.preFlow.adverse<Math.max(100,base*0.35))reasons.push('weak_adverse_flow');
     if(rebound<adaptiveRebound||move<0||move>c.profile.maxChase)reasons.push('reaction_price');
-    if(flow.favorable<Math.max(50,flow.adverse*1.2))reasons.push('flow_not_reversed');
-    if(c.depthUpdates<1||depth.nearUsd<c.startDepth.nearUsd*0.8||depth.nearUsd<=0)reasons.push('depth_not_supported');
+    if(flow.favorable<Math.max(50,flow.adverse*1.2)||postFlow.favorable<Math.max(50,postFlow.adverse*1.2))reasons.push('flow_not_reversed');
+    if(c.depthUpdates<1||c.startDepth.nearUsd<=0||depth.nearUsd<c.startDepth.nearUsd*0.8||depth.nearUsd<=0)reasons.push('depth_not_supported');
     if(this.book.spread>0.06)reasons.push('spread');
     if(c.worst<-0.25)reasons.push('breakthrough');
     if(pressure.highRisk)reasons.push('compression');
     if(wallFlow.unexplained>Math.max(c.startDepth.nearUsd*0.65,wallFlow.replenished*2)&&depth.nearUsd<c.startDepth.nearUsd*0.9)reasons.push('liquidity_withdrawal_proxy');
     if(scenario==='below_level'||scenario==='deep_break')reasons.push('not_reclaimed');
-    if(c.postAdverse<Math.max(50,base*0.12)||c.replenishEvents<1)reasons.push('absorption_unconfirmed');
+    if(c.nearAdverseUsd<Math.max(50,base*0.12)||c.replenishEvents<1)reasons.push('absorption_unconfirmed');
     if(regime.reversal)reasons.push('persistent_adverse_flow');
     if(!plan.eligible)reasons.push('insufficient_net_room');
     if(reasons.length){for(const r of reasons)c.rejectionCounts[r]=(c.rejectionCounts[r]??0)+1;return}
@@ -641,7 +646,7 @@ export class Hunter{
         const c=this.contacts.get(o.id),l=this.levels.find(l=>l.id===o.levelId),mark=long?this.book.bids[0][0]:this.book.asks[0][0];
         const distance=l?pct(mark,l.p)*(long?1:-1):null;
         const depth=l?depthMetrics(this.book,l):null;
-        const reason=!c||c.invalidated||!l?'level_invalidated':c.worst<-.25?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>.06?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':this.regime(o.side,now).reversal?'flow_reversed_after_signal':null;
+        const reason=!c||c.invalidated||!l?'level_invalidated':now-c.at>c.profile.maxWindowMs?'reaction_expired_after_signal':c.worst<-.25?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>.06?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':this.regime(o.side,now).reversal?'flow_reversed_after_signal':null;
         if(reason){this.log('order_rejected',{id:o.id,reason,order:o,executionEvidence:{distance,depth,spread:this.book.spread}});return}
       }
       const side=long?'BUY':'SELL';
@@ -654,6 +659,10 @@ export class Hunter{
       const fill=sizing?.fill??stressFill(sweep(this.book,side,q),side,this.config.impactBps??0);
       if(fill.qty<q*(1-1e-9)||!fill.avg||Math.abs(pct(fill.avg,o.signalPrice))>0.20||(long?fill.avg<=o.stop:fill.avg>=o.stop)){
         this.log('order_rejected',{reason:'depth_or_price',order:o,fill});return;
+      }
+      if(o.levelId){
+        const c=this.contacts.get(o.id),distance=pct(fill.avg,c.level.p)*(long?1:-1);
+        if(distance>c.profile.maxChase){this.log('order_rejected',{id:o.id,reason:'chase_after_signal',order:o,fill,distance});return}
       }
       const dir=long?1:-1,targetPrice=o.target===undefined?undefined:o.signalPrice*(1+dir*o.target/100),target=targetPrice===undefined?undefined:dir*pct(targetPrice,fill.avg);
       const cost=2*((this.config.feeBps??6)+(this.config.impactBps??0))/100+this.book.spread,risk=Math.abs(pct(o.stop,fill.avg));
