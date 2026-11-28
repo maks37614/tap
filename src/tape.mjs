@@ -22,5 +22,5 @@ export function createTape(dir,maxBytes,metadata,notify){
   }
   record({kind:'start',at:Date.now(),schema:1,metadata});
   notify({type:'tape_start',at:Date.now(),path,maxBytes});
-  return {record,path,close(){finish('shutdown');return ended?new Promise(resolve=>{if(stream.closed)resolve();else{stream.once('close',resolve)}}):Promise.resolve()}};
+  return {record,path,stop:finish,close(){finish('shutdown');return ended?new Promise(resolve=>{if(stream.closed)resolve();else{stream.once('close',resolve)}}):Promise.resolve()}};
 }
