@@ -24,6 +24,7 @@ export function serveDashboard({host='127.0.0.1',port=8787,token='',snapshot,onE
     res.setHeader('X-Frame-Options','DENY');
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    if(!token&&!/^(localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i.test(req.headers.host??'')){res.writeHead(403);res.end('Loopback host required');return}
     if(token){
       const supplied=Buffer.from(req.headers.authorization??'');
       if(supplied.length!==expected.length||!timingSafeEqual(supplied,expected)){res.writeHead(401,{'WWW-Authenticate':'Basic realm="TAP", charset="UTF-8"'});res.end('Authentication required');return}
