@@ -6,6 +6,8 @@ import {readAuditState,reduceAudit} from './audit.mjs';
 import {minuteActivity,probeBatch,rankActivity} from './activity.mjs';
 import {entryGuard,accountSnapshot} from './account.mjs';
 import {createTape} from './tape.mjs';
+import {makeView,symbolStatus} from './view.mjs';
+import {serveDashboard,diagnostics} from './dashboard.mjs';
 const env=process.env;
 function num(k,d,min,max){const n=Number(env[k]??d);if(!Number.isFinite(n)||n<min||n>max)throw Error('Invalid '+k);return n}
 const config={notional:num('NOTIONAL',100,1,100000),feeBps:num('FEE_BPS',6,0,100),latency:num('LATENCY_MS',150,0,10000),impactBps:num('IMPACT_BPS',3,0,100),mode:env.MODE??'observe',recoverPositions:env.RECOVER_POSITIONS==='1'&&(env.MODE??'observe')==='paper'};
@@ -18,7 +20,8 @@ const venues=[...new Set((env.EXCHANGES??'binance,bybit').split(','))];
 if(venues.some(v=>!['binance','bybit'].includes(v)))throw Error('Unknown exchange');
 const dir=env.DATA_DIR??'./data';mkdirSync(dir,{recursive:true});
 const auditFile=join(dir,'events.ndjson');
-const prior=await readAuditState(auditFile);
+const view=makeView(),liveHunters=new Map();
+const prior=await readAuditState(auditFile,Date.now(),view.apply);
 if((prior.invalid||prior.account.invalid)&&config.mode==='paper')throw Error('Audit/account invalid; review before paper trading');
 const blockedKeys=new Set([...prior.open.values()].map(x=>x.key));
 let stopping=false;const stops=[],refreshers=[];
@@ -26,7 +29,9 @@ const durable=new Set(['entry','exit_fill','closed','unresolved','recovery_wait'
 function emit(e){
   const line=JSON.stringify(e);
   try{appendFileSync(auditFile,line+'\n',{encoding:'utf8',flush:durable.has(e.type)})}catch(err){console.error('Audit write failed',err);process.exit(1)}
+  const wasOpen=e.type==='closed'&&prior.open.has(e.id);
   reduceAudit(prior,e,Math.max(Date.now(),e.at??0));
+  if(e.type!=='closed'||wasOpen)view.apply(e);
   if(e.type==='unresolved'&&e.key)blockedKeys.add(e.key);
   if(e.type==='closed'&&e.key&&![...prior.open.values()].some(p=>p.key===e.key))blockedKeys.delete(e.key);
   if(['start','feed_disconnect','error','signal','entry','closed','unresolved','recovery_resumed'].includes(e.type))console.log(line);
@@ -35,6 +40,16 @@ emit({type:'start',at:Date.now(),config,risk,venues,max,min,priorUnresolved:prio
 const tape=env.RECORD_TAPE==='1'?createTape(dir,num('TAPE_MAX_MB',256,1,4096)*1024*1024,{config:{...config},risk,counterfactualReplay:true},emit):null;
 config.record=tape?.record;
 config.entryGuard=(key,notional,now)=>prior.invalid?'audit_invalid':entryGuard(prior.account,risk,key,notional,now);
+const diag=diagnostics();
+stops.push(()=>diag.close());
+if(env.DASHBOARD!=='0'){
+  const server=serveDashboard({host:env.DASHBOARD_HOST??'127.0.0.1',port:Math.floor(num('DASHBOARD_PORT',8787,1,65535)),token:env.DASHBOARD_TOKEN??'',snapshot:()=>{
+    const now=Date.now();return {at:now,mode:config.mode,startBalance:risk.startBalance,account:accountSnapshot(prior.account,risk,now),auditInvalid:prior.invalid+prior.account.invalid,
+      symbols:[...liveHunters.values()].map(h=>symbolStatus(h,now)).sort((a,b)=>a.key.localeCompare(b.key)),
+      positions:[...prior.open].map(([id,row])=>({...row,unresolved:prior.account.open.get(id)?.unresolved??true})),view:view.snapshot(),diagnostics:diag.snapshot()};
+  },onError:e=>emit({type:'error',key:'dashboard',at:Date.now(),reason:e.message})});
+  stops.push(()=>{server.close();server.closeAllConnections()});
+}
 refreshers.push(setInterval(()=>emit({type:'account_snapshot',at:Date.now(),account:accountSnapshot(prior.account,risk)}),60000));
 async function launch(v){
   const hunters=new Map(),feeds=new Map(),loaded=new Map(),activityCache=new Map();let cursor=0;
@@ -42,7 +57,7 @@ async function launch(v){
   const idle=h=>!h.pos&&!h.recovery&&!h.pending&&!h.contacts.size&&!h.approaches.size;
   function remove(symbol){
     const h=hunters.get(symbol);if(!h||!idle(h))return false;
-    feeds.get(symbol)?.();feeds.delete(symbol);hunters.delete(symbol);loaded.delete(symbol);
+    feeds.get(symbol)?.();feeds.delete(symbol);hunters.delete(symbol);loaded.delete(symbol);liveHunters.delete(h.key);
     emit({type:'symbol_removed',venue:v,symbol,at:Date.now()});return true;
   }
   async function load(symbol){
@@ -57,7 +72,7 @@ async function launch(v){
     for(const l of prior.consumed.get(h.key)?.values()??[]){if(Date.now()-l.at>=86400000)continue;h.used.add(l.id);h.usedZones.push({side:l.side,p:l.p,at:l.at})}
     if(blockedKeys.has(h.key)||recoveryRows.length){h.blocked=true;emit({type:'symbol_quarantined',key:h.key,at:Date.now(),reason:'unmatched_audit_entry'});if(config.recoverPositions&&recoveryRows.length===1)h.restorePosition(recoveryRows[0].position)}
     config.record?.({kind:'seed',key:h.key,at:Date.now(),used:[...h.used],usedZones:h.usedZones,blocked:h.blocked});
-    h.setLevels(levelsFrom(candles));hunters.set(symbol,h);loaded.set(symbol,recoveryRows.length&&config.recoverPositions?0:Date.now());
+    h.setLevels(levelsFrom(candles));hunters.set(symbol,h);liveHunters.set(h.key,h);loaded.set(symbol,recoveryRows.length&&config.recoverPositions?0:Date.now());
     feeds.set(symbol,feed(v,[symbol],new Map([[symbol,h]]),emit));
     emit({type:'symbol_added',venue:v,symbol,at:Date.now()});
   }
