@@ -21,7 +21,13 @@ services:
       TAPE_MAX_MB: ${TAPE_MAX_MB:-256}
       LATENCY_MS: ${LATENCY_MS:-150}
       MODE: ${MODE:-observe}
+      DASHBOARD: ${DASHBOARD:-0}
+      DASHBOARD_HOST: 0.0.0.0
+      DASHBOARD_PORT: 8787
+      DASHBOARD_TOKEN: ${DASHBOARD_TOKEN:-}
       DATA_DIR: /app/data
+    ports:
+      - '127.0.0.1:${DASHBOARD_PORT:-8787}:8787'
     volumes:
       - tap_data:/app/data
 volumes:
