@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {reduceAudit,pruneConsumed} from '../src/audit.mjs';
 import {accountState} from '../src/account.mjs';
+import {Hunter,normalizeBook} from '../src/core.mjs';
 test('audit restores only recent consumed levels and retains unmatched entries',()=>{
   const now=200000000,state={open:new Map(),consumed:new Map(),invalid:0};
   reduceAudit(state,{type:'entry',key:'binance:A',position:{id:'x'}},now);
@@ -43,4 +44,15 @@ test('invalid fill and premature close cannot mutate or erase real ledger exposu
  assert.equal(state.open.size,0);assert.equal(state.account.open.size,0);assert.equal(state.account.realized,1.7588);
  assert.equal(reduceAudit(state,{type:'closed',key:'x',id:'a',at:now,gross:2,fees:.2412,net:1.7588},now),false);
  assert.equal(state.account.realized,1.7588);
+});
+
+test('generated model entry and exit reconcile through strict audit reducer',()=>{
+ const state={open:new Map(),consumed:new Map(),invalid:0,account:accountState()};
+ const h=new Hunter('binance:X',e=>reduceAudit(state,e,e.at),{mode:'paper',notional:100,feeBps:6,impactBps:3,latency:150});
+ h.lastTrade={at:1000,exchangeAt:1000};h.pending={kind:'entry',id:'model',side:'LONG',signalPrice:100,stop:99,due:1150};
+ h.onBook(normalizeBook([[99.99,10]],[[100,10]],1150,1150),1150);
+ assert.ok(h.pos);assert.equal(state.open.size,1);
+ h.pending={kind:'exit',due:1300,reason:'test'};
+ h.onBook(normalizeBook([[101,10]],[[101.01,10]],1300,1300),1300);
+ assert.equal(h.pos,null);assert.equal(state.open.size,0);assert.equal(state.account.open.size,0);assert.equal(state.invalid,0);assert.equal(state.account.invalid,0);assert.ok(state.account.realized>0);
 });
