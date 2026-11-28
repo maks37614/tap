@@ -25,7 +25,7 @@ async function run(file,variants){
 const train=await run(trainFile,variants),selected=selectTraining(train,minClosed);
 const trainBase=train[0];
 const holdout=await run(holdoutFile,selected&&(selected.minQuality!==0||selected.adaptiveReaction)?[baseline,{minQuality:selected.minQuality,adaptiveReaction:selected.adaptiveReaction}]:[baseline]);
-const sameSettings=(a,b)=>['notional','feeBps','impactBps','latency','profitProtection','stopBufferScale','maxEstimatedStopLossPct'].every(k=>a.config?.[k]===b.config?.[k])&&['startBalance','maxPositions','dailyLossPct','drawdownPct'].every(k=>a.risk?.[k]===b.risk?.[k]);
+const sameSettings=(a,b)=>['notional','feeBps','impactBps','latency','profitProtection','stopBufferScale','maxEstimatedStopLossPct'].every(k=>a.config?.[k]===b.config?.[k])&&['startBalance','maxPositions','dailyLossPct','drawdownPct','openRiskGuard','maxPortfolioStopPct'].every(k=>a.risk?.[k]===b.risk?.[k]);
 const validPeriods=separatePeriods(trainBase,holdout[0]),validSettings=sameSettings(trainBase,holdout[0]);
 const complete=([...train,...holdout]).every(r=>r.complete&&r.unmatchedEntries.length===0);
 const candidate=selected?holdout.at(-1):null;
