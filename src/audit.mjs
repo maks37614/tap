@@ -18,6 +18,15 @@ export function reduceAudit(state,e,now){
     levels.set(e.level.id,{...e.level,at:e.at});
   }
 }
+// Only the last 24h of consumed levels is used for new hunters.
+export function pruneConsumed(state,now){
+  let removed=0;
+  for(const [key,levels] of state.consumed){
+    for(const [id,l] of levels)if(now-l.at>=86400000){levels.delete(id);removed++}
+    if(!levels.size)state.consumed.delete(key);
+  }
+  return removed;
+}
 export async function readAuditState(file,now=Date.now(),onEvent=()=>{}){
   const state={open:new Map(),consumed:new Map(),invalid:0,account:accountState()};
   if(!existsSync(file))return state;
