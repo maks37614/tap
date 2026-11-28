@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {minuteActivity,probeBatch,rankActivity,marketEligibility,marketCoverage} from '../src/activity.mjs';
+import {minuteActivity,probeBatch,rankActivity,marketEligibility,marketCoverage,probeMarketBatch} from '../src/activity.mjs';
 test('activity excludes current candle and requires six complete consecutive minutes',()=>{
  const now=420000,rows=Array.from({length:7},(_,i)=>({t:(i+1)*60000,usd:i===5?600: i===6?999999:100}));
  const a=minuteActivity(rows,now);assert.equal(a.lastUsd,600);assert.equal(a.av1m,1100/6);assert.equal(a.spike,6);
@@ -29,4 +29,16 @@ test('coverage includes every qualified symbol beyond former 12 and 40 caps',()=
  const now=600000,pool=Array.from({length:101},(_,i)=>'S'+i),gates=new Map(pool.map(s=>[s,{allowed:true,until:now+120000}]));
  gates.set('S0',{allowed:false,until:0});gates.set('S1',{allowed:true,until:now});
  const out=marketCoverage(pool,gates,now);assert.equal(out.length,99);assert.ok(out.includes('S100'));
+});
+
+test('a failed middle AV probe never blocks later qualifying symbols',async()=>{
+ const now=600000,symbols=['A','B','C'];
+ const tickers=new Map(symbols.map(s=>[s,{quoteVolume:100000000,at:now}]));
+ const results=await probeMarketBatch(symbols,tickers,async symbol=>{
+  if(symbol==='B')throw Error('HTTP 429');
+  return Array.from({length:6},(_,i)=>({t:now-(6-i)*60000,usd:100000}));
+ },()=>now);
+ assert.equal(results.length,3);assert.equal(results[0].eligibility.allowed,true);
+ assert.equal(results[1].failed,true);assert.equal(results[1].eligibility.allowed,false);
+ assert.equal(results[2].eligibility.allowed,true);
 });
