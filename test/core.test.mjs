@@ -458,3 +458,14 @@ test('account mark and exit decision use identical executable liquidation estima
  h.onBook(normalizeBook([[100.3,2]],[[100.31,2]],1100,1100),1100);
  assert.equal(marks.length,1);assert.equal(events.find(e=>e.type==='exit_signal').net,marks[0].netPct);
 });
+
+test('depth-only updates release expired trade prints but preserve inclusive window boundary',()=>{
+ const h=new Hunter('x',()=>{},{mode:'observe'});
+ h.onTrade({p:100,q:1,side:'BUY',exchangeAt:1000},1000);
+ h.onTrade({p:100,q:2,side:'SELL',exchangeAt:1100},1100);
+ h.onBook(normalizeBook([[99.99,1]],[[100.01,1]],2100,2100),2100);
+ assert.equal(h.trades.length,1);assert.equal(h.trades[0].at,1100);
+ assert.equal(h.flow({side:'LONG'},1000,2100).adverse,200);
+ h.onBook(normalizeBook([[99.99,1]],[[100.01,1]],2101,2101),2101);
+ assert.equal(h.trades.length,0);
+});
