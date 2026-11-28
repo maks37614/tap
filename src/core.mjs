@@ -447,7 +447,7 @@ export class Hunter{
     this.eventAt=now;
     this.config.record?.({kind:'levels',key:this.key,at:now,levels});
     this.levels=levels;
-    const active=new Set(levels.map(l=>l.id));
+    const active=new Set(levels.filter(l=>this.levelAllowed(l)).map(l=>l.id));
     for(const id of this.armed)if(!active.has(id))this.armed.delete(id);
     for(const id of this.approaches.keys())if(!active.has(id))this.approaches.delete(id);
     if(this.pending?.kind==='entry'&&this.pending.levelId&&!active.has(this.pending.levelId)){this.log('order_rejected',{id:this.pending.id,reason:'level_invalidated',order:this.pending});this.pending=null}
@@ -463,6 +463,7 @@ export class Hunter{
   fresh(now){
     return this.freshBook(now)&&this.lastTrade&&now>=this.lastTrade.at&&now-this.lastTrade.at<=1500&&Math.abs(now-this.lastTrade.exchangeAt)<=2500;
   }
+  levelAllowed(l){return !this.config.freshLevelsOnly||l.freshness==='fresh_observed'}
   seen(l,now){return this.used.has(l.id)||this.usedZones.some(z=>z.side===l.side&&now-z.at<86400000&&Math.abs(pct(l.p,z.p))<0.12)}
   consume(l,now){this.used.add(l.id);this.usedZones=this.usedZones.filter(z=>now-z.at<86400000);this.usedZones.push({side:l.side,p:l.p,at:now});this.armed.delete(l.id);this.approaches.delete(l.id)}
   updateBaseline(t,now){const bucket=Math.floor(now/1000);if(this.bucket!==null&&bucket>this.bucket){this.baseline.push(this.bucketUsd);for(let i=1;i<Math.min(60,bucket-this.bucket);i++)this.baseline.push(0);this.baseline=this.baseline.slice(-60);this.baselineMedian=median(this.baseline);this.bucketUsd=0}this.bucket=bucket;this.bucketUsd+=t.usd}
@@ -551,7 +552,7 @@ export class Hunter{
     if(!this.marketAllowed(now)){this.armed.clear();this.approaches.clear();for(const c of this.contacts.values())c.invalidated=true;return}
     if(!this.fresh(now)||this.config.researchAllowed?.()===false)return;
     for(const l of this.levels){
-      if(this.seen(l,now))continue;
+      if(!this.levelAllowed(l)||this.seen(l,now))continue;
       const distance=pct(t.p,l.p)*(l.side==='LONG'?1:-1);
       if(distance>0.4){this.armed.add(l.id);this.approaches.delete(l.id);continue}
       if(!this.armed.has(l.id))continue;
@@ -626,6 +627,7 @@ export class Hunter{
     if(wallFlow.unexplained>Math.max(c.startDepth.nearUsd*0.65,wallFlow.replenished*2)&&depth.nearUsd<c.startDepth.nearUsd*0.9)reasons.push('liquidity_withdrawal_proxy');
     if(scenario==='below_level'||scenario==='deep_break')reasons.push('not_reclaimed');
     if(c.nearAdverseUsd<Math.max(50,base*0.12)||c.replenishEvents<1)reasons.push('absorption_unconfirmed');
+    if(this.config.matchedAbsorptionOnly&&(c.matchedRefillCycles<1||!(absorptionRate.refillRatio>=.25)))reasons.push('matched_absorption_unconfirmed');
     if(regime.reversal)reasons.push('persistent_adverse_flow');
     if(!plan.eligible)reasons.push('insufficient_net_room');
     if(reasons.length){for(const r of reasons)c.rejectionCounts[r]=(c.rejectionCounts[r]??0)+1;return}
@@ -654,7 +656,7 @@ export class Hunter{
         const c=this.contacts.get(o.id),l=this.levels.find(l=>l.id===o.levelId),mark=long?this.book.bids[0][0]:this.book.asks[0][0];
         const distance=l?pct(mark,l.p)*(long?1:-1):null;
         const depth=l?depthMetrics(this.book,l):null;
-        const reason=!c||c.invalidated||!l?'level_invalidated':now-c.at>c.profile.maxWindowMs?'reaction_expired_after_signal':c.worst<-.25?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>.06?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':this.regime(o.side,now).reversal?'flow_reversed_after_signal':null;
+        const reason=!c||c.invalidated||!l||!this.levelAllowed(l)?'level_invalidated':now-c.at>c.profile.maxWindowMs?'reaction_expired_after_signal':c.worst<-.25?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>.06?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':this.regime(o.side,now).reversal?'flow_reversed_after_signal':null;
         if(reason){this.log('order_rejected',{id:o.id,reason,order:o,executionEvidence:{distance,depth,spread:this.book.spread}});return}
       }
       const side=long?'BUY':'SELL';
