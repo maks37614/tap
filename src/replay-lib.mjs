@@ -3,7 +3,7 @@ import {accountState,applyAccount,accountSnapshot,entryGuard} from './account.mj
 // Counterfactual replay on normalized received events, starting a separate account.
 export function makeReplay(emit,options={}){
   const hunters=new Map(),account=accountState();
-  let config,risk,seq=0,started=false,ended=false,reason=null,id=0,lastAt=0,rows=0;
+  let config,risk,seq=0,started=false,ended=false,reason=null,id=0,firstAt=null,lastAt=0,rows=0;
   const mode=options.mode??'observe';
   if(!['observe','paper'].includes(mode))throw Error('Invalid replay mode');
   function onEvent(e){applyAccount(account,e);emit(e)}
@@ -12,7 +12,7 @@ export function makeReplay(emit,options={}){
     seq=e.seq;lastAt=e.at;rows++;
     if(!started){
       if(e.kind!=='start'||e.schema!==1)throw Error('Unsupported or missing tape header');
-      started=true;
+      started=true;firstAt=e.at;
       config={adaptiveReaction:false,minQuality:0,notional:100,feeBps:6,impactBps:3,latency:150,...e.metadata?.config,...options,mode,record:undefined,idFactory:()=>String(++id)};
       for(const k of ['notional','feeBps','impactBps','latency'])if(!Number.isFinite(config[k])||config[k]<0||k==='notional'&&config[k]===0)throw Error('Invalid replay '+k);
       if(!Number.isFinite(config.minQuality)||config.minQuality<0||config.minQuality>100)throw Error('Invalid replay minQuality');
@@ -40,7 +40,7 @@ export function makeReplay(emit,options={}){
   }
   return {apply,summary(){
     const open=[...account.open].map(([id,p])=>({id,...p}));
-    return {rows,ended,reason,complete:ended&&reason==='shutdown',mode,symbols:hunters.size,openContacts:[...hunters.values()].reduce((n,h)=>n+h.contacts.size,0),
-      account:mode==='paper'&&risk?accountSnapshot(account,risk,lastAt):null,unmatchedEntries:open,config:config?{adaptiveReaction:config.adaptiveReaction,minQuality:config.minQuality,notional:config.notional,feeBps:config.feeBps,impactBps:config.impactBps,latency:config.latency}:null};
+    return {rows,firstAt,lastAt,ended,reason,complete:ended&&reason==='shutdown',mode,symbols:hunters.size,openContacts:[...hunters.values()].reduce((n,h)=>n+h.contacts.size,0),
+      risk:risk??null,account:mode==='paper'&&risk?accountSnapshot(account,risk,lastAt):null,unmatchedEntries:open,config:config?{adaptiveReaction:config.adaptiveReaction,minQuality:config.minQuality,notional:config.notional,feeBps:config.feeBps,impactBps:config.impactBps,latency:config.latency}:null};
   }};
 }
