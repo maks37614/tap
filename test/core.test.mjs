@@ -704,3 +704,11 @@ test('baseline timing records first qualifying reaction without extra wait',()=>
  const {events}=replaySweep(true);const s=events.find(e=>e.type==='signal');
  assert.equal(s.evidence.entryTiming.mode,'reaction');assert.equal(s.evidence.entryTiming.waitMs,0);
 });
+
+test('impulse entry cannot revive after a transient loss of reclaim during execution delay',()=>{
+ const {h,events,book}=replaySweep(true,{entryTiming:'impulse'});
+ const tick=(p,at,q,side='BUY')=>{book(p,at);h.onTrade({p,q,side,exchangeAt:at},at)};
+ tick(100.09,12550,2);tick(100.10,12600,2);tick(100.11,12800,20);tick(100.145,12850,20);
+ assert.ok(h.pending);tick(99.99,12900,2,'SELL');assert.equal(h.pending,null);
+ book(100.145,13000);assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='lost_reclaim_during_impulse_delay'));
+});
