@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -263,4 +263,45 @@ test('delayed entry keeps the original absolute target price for either directio
   const target=h.pos.entry*(1+(side==='LONG'?1:-1)*h.pos.target/100);
   assert.ok(Math.abs(target-(side==='LONG'?100.8:99.2))<1e-9);
  }
+});
+
+test('round-price evidence is scale aware and does not create a standalone level',()=>{
+ assert.equal(roundPriceEvidence(99.99).price,100);
+ assert.equal(roundPriceEvidence(.010001).near,true);
+ assert.equal(roundPriceEvidence(103.2).near,false);
+ assert.equal(roundPriceEvidence(0),null);
+ assert.equal(levelsFrom({}).length,0);
+});
+test('wall persistence requires repeated visible snapshots and clears across a gap',()=>{
+ const w=new VisibleWalls(),l={p:100,side:'LONG'};
+ const book=t=>normalizeBook([[100,3000],[99.99,100],[99.98,100]],[[101,100]],t,t);
+ w.update(book(1000),1000);assert.equal(w.near(l,1000).persistent,null);
+ w.update(book(1250),1250);w.update(book(1500),1500);
+ assert.equal(w.near(l,1500).persistent.price,100);
+ assert.equal(w.near(l,2100).persistent,null);
+ w.update(book(2100),2100);assert.equal(w.near(l,2100).persistent,null);
+});
+test('large wall threshold adapts to typical per-price quote size separately by side',()=>{
+ const w=new VisibleWalls();
+ for(let i=0;i<12;i++){
+  const t=1000*i,b=normalizeBook([[100,1500],[99.99,1500],[99.98,1500]],[[101,10],[101.01,10]],t,t);
+  w.update(b,t);
+ }
+ const x=w.near({p:100,side:'LONG'},11000);
+ assert.ok(x.baselineReady);assert.ok(x.threshold>440000);assert.equal(x.largest,null);
+ assert.equal(w.near({p:101,side:'SHORT'},11000).threshold,200000);
+});
+test('wall disappearance outside published depth is unknown, not cancelled',()=>{
+ const wall={price:100,usd:300000};
+ assert.equal(wallContinuity(wall,normalizeBook([[101,1],[100.5,1]],[[102,1]],1,1),'LONG').state,'outside_visible_depth');
+ assert.equal(wallContinuity(wall,normalizeBook([[100.1,1],[99.9,1]],[[102,1]],1,1),'LONG').state,'depleted_or_removed');
+ assert.equal(wallContinuity(wall,normalizeBook([[100,2900],[99.9,1]],[[102,1]],1,1),'LONG').state,'retained');
+});
+test('denied market eligibility invalidates existing contact permanently',()=>{
+ const {h}=replaySweep(true);
+ h.config.marketFilter=true;
+ h.setEligibility({allowed:false,until:0},12501);
+ assert.ok([...h.contacts.values()].every(c=>c.invalidated));
+ h.setEligibility({allowed:true,until:13000},12502);
+ assert.ok([...h.contacts.values()].every(c=>c.invalidated));
 });
