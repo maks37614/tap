@@ -1,14 +1,16 @@
 import {mkdirSync,createWriteStream} from 'node:fs';
 import {join} from 'node:path';
 import {Hunter,levelsFrom} from './core.mjs';
-import {universe,history,feed} from './exchanges.mjs';
+import {universe,history,feed,activityHistory} from './exchanges.mjs';
 import {readAuditState,reduceAudit} from './audit.mjs';
+import {minuteActivity,probeBatch,rankActivity} from './activity.mjs';
 const env=process.env;
 function num(k,d,min,max){const n=Number(env[k]??d);if(!Number.isFinite(n)||n<min||n>max)throw Error('Invalid '+k);return n}
 const config={notional:num('NOTIONAL',100,1,100000),feeBps:num('FEE_BPS',6,0,100),latency:num('LATENCY_MS',150,0,10000),impactBps:num('IMPACT_BPS',3,0,100),mode:env.MODE??'observe'};
 if(!['observe','paper'].includes(config.mode))throw Error('MODE must be observe or paper');
 const max=Math.floor(num('MAX_SYMBOLS',12,1,40)),min=num('MIN_VOLUME',10000000,0,1e12);
 const scanMs=num('SCAN_SECONDS',120,60,3600)*1000;
+const probeCount=Math.floor(num('ACTIVITY_PROBES',30,1,100)),minAv=num('MIN_AV1M',0,0,1e10);
 const venues=[...new Set((env.EXCHANGES??'binance,bybit').split(','))];
 if(venues.some(v=>!['binance','bybit'].includes(v)))throw Error('Unknown exchange');
 const dir=env.DATA_DIR??'./data';mkdirSync(dir,{recursive:true});
@@ -22,7 +24,7 @@ log.on('error',e=>{console.error(e);process.exit(1)});
 function emit(e){reduceAudit(prior,e,Date.now());if(e.type==='unresolved'&&e.key)blockedKeys.add(e.key);const line=JSON.stringify(e);if(!log.write(line+'\n')&&log.writableLength>8*1024*1024){console.error('Audit backpressure');process.exit(1)}if(['start','feed_disconnect','error','signal','entry','closed','unresolved'].includes(e.type))console.log(line)}
 emit({type:'start',at:Date.now(),config,venues,max,min,priorUnresolved:prior.open.size,invalidAuditRows:prior.invalid});
 async function launch(v){
-  const hunters=new Map(),feeds=new Map(),loaded=new Map();
+  const hunters=new Map(),feeds=new Map(),loaded=new Map(),activityCache=new Map();let cursor=0;
   let busy=false;
   const idle=h=>!h.pos&&!h.pending&&!h.contacts.size&&!h.approaches.size;
   function remove(symbol){
@@ -43,8 +45,21 @@ async function launch(v){
   async function scan(){
     if(busy||stopping)return;busy=true;
     try{
-      const candidates=await universe(v,min,max+Math.max(2,Math.ceil(max*0.25)));
+      const pool=await universe(v,min,10000);
       if(stopping)return;
+      const batch=probeBatch(pool,cursor,probeCount);cursor=batch.cursor;
+      // Include currently monitored instruments; rate limit requests and never interrupt their feeds.
+      for(const symbol of [...new Set([...hunters.keys(),...batch.symbols])]){
+        if(stopping)return;
+        try{const a=minuteActivity(await activityHistory(v,symbol));if(a)activityCache.set(symbol,a);else activityCache.delete(symbol)}
+        catch(e){emit({type:'activity_probe_error',venue:v,symbol,at:Date.now(),reason:e.message})}
+        await new Promise(r=>setTimeout(r,100));
+      }
+      const now=Date.now(),valid=new Set(pool);
+      for(const [symbol,a] of activityCache)if(!valid.has(symbol)||now-a.at>300000)activityCache.delete(symbol);
+      const ranking=rankActivity(pool,activityCache,now,minAv).filter(x=>x.score!==-1);
+      // If no activity data is available, allow unmeasured candidates only with no hard AV threshold.
+      const candidates=ranking.filter(x=>x.activity||minAv===0).slice(0,max+Math.max(2,Math.ceil(max*0.25))).map(x=>x.symbol);
       const desired=candidates.slice(0,max),keep=new Set(candidates);
       let removed=0;
       for(const [symbol,h] of hunters){
@@ -60,7 +75,7 @@ async function launch(v){
         try{const candles=await history(v,symbol);if(stopping)break;h.setLevels(levelsFrom(candles));loaded.set(symbol,Date.now())}
         catch(e){emit({type:'error',venue:v,symbol,at:Date.now(),reason:'refresh:'+e.message});h.setLevels([])}
       }
-      emit({type:'universe',venue:v,symbols:[...hunters.keys()],desired,at:Date.now()});
+      emit({type:'universe',venue:v,symbols:[...hunters.keys()],desired,activity:ranking.slice(0,max+10),probeCount:batch.symbols.length,poolSize:pool.length,at:Date.now()});
     }catch(e){emit({type:'error',venue:v,at:Date.now(),reason:'scan:'+e.message})}
     finally{busy=false}
   }
