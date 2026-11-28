@@ -83,11 +83,11 @@ export function normalizeBook(bids,asks,at,exchangeAt){
 }
 export function sweep(book,side,quantity){
   if(!book||!Number.isFinite(quantity)||quantity<=0)return {qty:0,usd:0,avg:null};
-  let qty=0,usd=0;
+  let qty=0,usd=0;const levels=[];
   for(const [p,q] of (side==='BUY'?book.asks:book.bids)){
-    const take=Math.min(q,quantity-qty);qty+=take;usd+=take*p;if(quantity-qty<quantity*1e-9)break;
+    const take=Math.min(q,quantity-qty);qty+=take;usd+=take*p;if(take>0)levels.push([p,take]);if(quantity-qty<quantity*1e-9)break;
   }
-  return {qty,usd,avg:qty?usd/qty:null};
+  return {qty,usd,avg:qty?usd/qty:null,levels,bookAt:book.at,exchangeAt:book.exchangeAt};
 }
 export function depthMetrics(book,level){
   const rows=level.side==='LONG'?book.bids:book.asks;
@@ -144,8 +144,9 @@ export class Hunter{
     t={...t,at:now,usd:t.p*t.q};this.lastTrade=t;
     this.trades.push(t);while(this.trades.length&&now-this.trades[0].at>1000)this.trades.shift();
     this.updateBaseline(t,now);
-    if(!this.fresh(now)||this.blocked)return;
+    if(this.blocked)return;
     for(const c of this.contacts.values())this.evaluate(c,t,now);
+    if(!this.fresh(now))return;
     for(const l of this.levels){
       if(this.seen(l,now))continue;
       const distance=pct(t.p,l.p)*(l.side==='LONG'?1:-1);
@@ -159,7 +160,7 @@ export class Hunter{
       this.consume(l,now);
       if(this.contacts.size>=32){this.log('level_skipped',{level:l,reason:'contact_capacity',price:t.p});continue}
       const d=depthMetrics(this.book,l);
-      const c={id:randomUUID(),level:l,at:now,extreme:t.p,startDepth:d,minDepth:d.nearUsd,maxDepth:d.nearUsd,depthUpdates:0,signaled:false,peak:Math.max(0,distance),worst:Math.min(0,distance),samples:{},preFlow:this.flow(l,1000,now),approach:ap,lastAt:now,lastPrice:t.p,rejectionCounts:{}};
+      const c={id:randomUUID(),level:l,at:now,extreme:t.p,startDepth:d,minDepth:d.nearUsd,maxDepth:d.nearUsd,depthUpdates:0,signaled:false,peak:Math.max(0,distance),worst:Math.min(0,distance),samples:{},preFlow:this.flow(l,1000,now),approach:ap,lastAt:now,lastPrice:t.p,rejectionCounts:{},tradeCount:1,postAdverse:0,postFavorable:0,latestEvidence:null};
       this.contacts.set(c.id,c);this.log('contact',{...c,price:t.p,spread:this.book.spread});
     }
   }
@@ -179,10 +180,13 @@ export class Hunter{
     c.extreme=long?Math.min(c.extreme,t.p):Math.max(c.extreme,t.p);
     const rebound=pct(t.p,c.extreme)*(long?1:-1),move=pct(t.p,l.p)*(long?1:-1);
     c.peak=Math.max(c.peak,move);c.worst=Math.min(c.worst,move);
-    c.lastAt=now;c.lastPrice=t.p;
+    c.lastAt=now;c.lastPrice=t.p;c.tradeCount++;
+    if(t.side===(long?'SELL':'BUY'))c.postAdverse+=t.usd;else c.postFavorable+=t.usd;
     if(c.signaled||age>3000||age<100)return;
+    if(!this.fresh(now)){c.rejectionCounts.stale_book=(c.rejectionCounts.stale_book??0)+1;return}
     const flow=this.flow(l,250,now),depth=depthMetrics(this.book,l),base=median(this.baseline);
-    const evidence={rebound,move,flow,depth,windows:Object.fromEntries([100,250,500,1000].map(ms=>[ms,this.flow(l,ms,now)])),baseline:base,spread:this.book.spread,depthUpdates:c.depthUpdates,minDepth:c.minDepth,maxDepth:c.maxDepth};
+    const evidence={rebound,move,flow,depth,windows:Object.fromEntries([100,250,500,1000].map(ms=>[ms,this.flow(l,ms,now)])),baseline:base,spread:this.book.spread,depthUpdates:c.depthUpdates,minDepth:c.minDepth,maxDepth:c.maxDepth,postAdverse:c.postAdverse,postFavorable:c.postFavorable,approachMs:c.at-c.approach.at,bookAgeMs:now-this.book.at,bookExchangeAt:this.book.exchangeAt,tradeExchangeAt:t.exchangeAt,adverseProgressPct:c.worst,wallRatio:depth.wallRatio};
+    c.latestEvidence=evidence;
     const reasons=[];
     if(this.baseline.length<10||base<=0)reasons.push('baseline_warmup');
     if(c.preFlow.adverse<Math.max(100,base*0.35))reasons.push('weak_adverse_flow');
@@ -207,7 +211,7 @@ export class Hunter{
         this.log('order_rejected',{reason:'depth_or_price',order:o,fill});return;
       }
       this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,peak:0};
-      this.log('entry',{position:this.pos,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
+      this.log('entry',{position:this.pos,order:o,fill,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
     }else if(this.pos){
       const p=this.pos,fill=sweep(this.book,p.side==='LONG'?'SELL':'BUY',p.remaining);
       p.remaining=Math.max(0,p.remaining-fill.qty);p.exitUsd+=fill.usd;
