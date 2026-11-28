@@ -41,3 +41,24 @@ test('paper replay executes a sweep reclaim on later depth and closes at target'
  assert.equal(out.unmatchedEntries.length,0);
  assert.ok(out.account.realized>0);assert.equal(out.complete,true);
 });
+
+test('quality threshold rejects paper entry without removing underlying signal',()=>{
+ const events=[],r=makeReplay(e=>events.push(e),{mode:'paper',minQuality:100});let seq=0;
+ const put=(kind,at,extra={})=>r.apply({kind,at,seq:++seq,...extra});
+ put('start',1000,{schema:1});put('seed',1000,{key:'x'});
+ put('levels',1000,{key:'x',levels:[{id:'a',p:100,side:'LONG',reaction:3}]});
+ const book=(p,at)=>put('book',at,{key:'x',book:normalizeBook([[p-.01,100],[99.98,100],[99.95,100]].filter(([x],i)=>i===0||x<p-.01),[[p+.01,100]],at,at)});
+ const trade=(p,at,side='SELL',q=2)=>put('trade',at,{key:'x',trade:{p,q,side,exchangeAt:at}});
+ for(let i=1;i<=12;i++){book(101,1000*i);trade(101,1000*i)}
+ book(100.2,12100);trade(100.2,12100);book(100,12200);trade(100,12200,'SELL',5);
+ book(99.96,12300);trade(99.96,12300,'SELL',5);book(100,12400);book(100.09,12500);trade(100.09,12500,'BUY',30);
+ book(100.09,12650);book(101.2,12800);book(101.2,12950);
+ put('reset',13000,{key:'x',reason:'shutdown'});put('end',13000,{reason:'shutdown'});
+ const out=r.summary();
+ assert.equal(events.filter(e=>e.type==='signal').length,1);
+ assert.equal(events.filter(e=>e.type==='entry').length,0);
+ assert.equal(events.filter(e=>e.type==='order_rejected'&&e.reason==='quality_threshold').length,1);
+ assert.equal(events.filter(e=>e.type==='closed').length,0);
+ assert.equal(out.unmatchedEntries.length,0);
+ assert.equal(out.account.realized,0);assert.equal(out.complete,true);
+});
