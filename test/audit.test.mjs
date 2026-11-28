@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {reduceAudit,pruneConsumed} from '../src/audit.mjs';
+import {accountState} from '../src/account.mjs';
 test('audit restores only recent consumed levels and retains unmatched entries',()=>{
   const now=200000000,state={open:new Map(),consumed:new Map(),invalid:0};
   reduceAudit(state,{type:'entry',key:'binance:A',position:{id:'x'}},now);
@@ -27,4 +28,19 @@ test('periodic audit cache pruning removes expired levels without touching expos
  assert.equal(pruneConsumed(state,now),2);
  assert.equal(state.consumed.size,1);assert.ok(state.consumed.get('x').has('fresh'));assert.equal(state.open.size,1);
  assert.equal(pruneConsumed(state,now+1),1);assert.equal(state.consumed.size,0);
+});
+
+test('invalid fill and premature close cannot mutate or erase real ledger exposure',()=>{
+ const now=200000000,state={open:new Map(),consumed:new Map(),invalid:0,account:accountState()};
+ const p={id:'a',side:'LONG',entry:100,qty:2,remaining:2,entryUsd:200,exitUsd:0,at:now,stop:99,feeBps:6};
+ assert.equal(reduceAudit(state,{type:'entry',key:'x',position:p},now),true);
+ assert.equal(reduceAudit(state,{type:'exit_fill',key:'x',id:'a',fill:{qty:1,usd:101},remaining:1,position:{id:'a',exitUsd:999}},now),false);
+ assert.equal(state.open.get('a').position.remaining,2);
+ assert.equal(reduceAudit(state,{type:'closed',key:'x',id:'a',at:now,gross:2,fees:.24,net:1.76},now),false);
+ assert.equal(state.account.realized,0);assert.ok(state.open.has('a'));assert.ok(state.account.open.has('a'));
+ assert.equal(reduceAudit(state,{type:'exit_fill',key:'x',id:'a',fill:{qty:2,usd:202},remaining:0},now),true);
+ assert.equal(reduceAudit(state,{type:'closed',key:'x',id:'a',at:now,gross:2,fees:.2412,net:1.7588},now),true);
+ assert.equal(state.open.size,0);assert.equal(state.account.open.size,0);assert.equal(state.account.realized,1.7588);
+ assert.equal(reduceAudit(state,{type:'closed',key:'x',id:'a',at:now,gross:2,fees:.2412,net:1.7588},now),false);
+ assert.equal(state.account.realized,1.7588);
 });
