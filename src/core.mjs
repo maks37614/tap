@@ -288,6 +288,7 @@ export class Hunter{
       if(previous&&now-previous.at<=500){const w=wallChanges(previous,book,c.level,c.tradedAtPrices);for(const k of Object.keys(w))c.wallFlow[k]=(c.wallFlow[k]??0)+w[k];if(w.replenished>0)c.matchedRefillCycles++}
       c.tradedAtPrices.clear();c.depthAdverse=0;c.lastDepth=d.nearUsd;c.lastDepthAt=now;
     }
+    if(this.pending?.kind==='entry'&&this.config.researchAllowed?.()===false){this.log('order_rejected',{reason:'storage_guard',order:this.pending});this.pending=null}
     if(this.pending?.kind==='entry'&&now>this.pending.due+1000){this.log('order_rejected',{reason:'execution_timeout',order:this.pending});this.pending=null}
     if(this.pending&&now>=this.pending.due&&(this.pending.kind==='exit'?this.freshBook(now):this.fresh(now)))this.execute(now);
     if(this.pos&&!this.pending&&this.freshBook(now)){
@@ -316,7 +317,7 @@ export class Hunter{
     const pb=Math.floor(now/250);if(pb!==this.lastPriceBucket){this.lastPriceBucket=pb;this.priceSamples.push(t.p);if(this.priceSamples.length>40)this.priceSamples.shift()}
     if(this.blocked)return;
     for(const c of this.contacts.values())this.evaluate(c,t,now);
-    if(!this.fresh(now))return;
+    if(!this.fresh(now)||this.config.researchAllowed?.()===false)return;
     for(const l of this.levels){
       if(this.seen(l,now))continue;
       const distance=pct(t.p,l.p)*(l.side==='LONG'?1:-1);
@@ -352,7 +353,7 @@ export class Hunter{
     c.peak=Math.max(c.peak,move);c.worst=Math.min(c.worst,move);
     c.lastAt=now;c.lastPrice=t.p;c.tradeCount++;
     if(t.side===(long?'SELL':'BUY')){c.postAdverse+=t.usd;if(t.anomalous)c.largeAdverse+=t.usd;if(Math.abs(move)<=0.15){c.depthAdverse+=t.usd;c.nearAdverseUsd+=t.usd;c.tradedAtPrices.set(t.p,(c.tradedAtPrices.get(t.p)??0)+t.q)}}else {c.postFavorable+=t.usd;if(t.anomalous)c.largeFavorable+=t.usd}
-    if(c.signaled||age>c.profile.maxWindowMs||age<100)return;
+    if(c.signaled||age>c.profile.maxWindowMs||age<100||this.config.researchAllowed?.()===false)return;
     if(!this.fresh(now)){c.rejectionCounts.stale_book=(c.rejectionCounts.stale_book??0)+1;return}
     const flow=this.flow(l,250,now),depth=depthMetrics(this.book,l),base=median(this.baseline);
     const evidence={rebound,move,flow,depth,windows:Object.fromEntries([100,250,500,1000].map(ms=>[ms,this.flow(l,ms,now)])),baseline:base,spread:this.book.spread,depthUpdates:c.depthUpdates,minDepth:c.minDepth,maxDepth:c.maxDepth,postAdverse:c.postAdverse,postFavorable:c.postFavorable,approachMs:c.at-c.approach.at,bookAgeMs:now-this.book.at,bookExchangeAt:this.book.exchangeAt,tradeExchangeAt:t.exchangeAt,adverseProgressPct:c.worst,wallRatio:depth.wallRatio};
