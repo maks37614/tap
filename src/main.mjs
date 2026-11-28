@@ -12,7 +12,7 @@ import {serveDashboard,diagnostics} from './dashboard.mjs';
 import {inspectDisk,diskDecision} from './storage.mjs';
 const env=process.env;
 function num(k,d,min,max){const n=Number(env[k]??d);if(!Number.isFinite(n)||n<min||n>max)throw Error('Invalid '+k);return n}
-const config={marketFilter:true,profitProtection:env.PROFIT_PROTECTION==='1',adaptiveReaction:env.ADAPTIVE_REACTION==='1',minQuality:Math.floor(num('MIN_QUALITY',0,0,100)),notional:num('NOTIONAL',100,1,100000),feeBps:num('FEE_BPS',6,0,100),latency:num('LATENCY_MS',150,0,10000),impactBps:num('IMPACT_BPS',3,0,100),mode:env.MODE??'observe',recoverPositions:env.RECOVER_POSITIONS==='1'&&(env.MODE??'observe')==='paper'};
+const config={marketFilter:true,profitProtection:env.PROFIT_PROTECTION==='1',stopBufferScale:num('STOP_BUFFER_SCALE',1,.5,2),maxEstimatedStopLossPct:num('MAX_ESTIMATED_STOP_LOSS_PCT',0,0,5),adaptiveReaction:env.ADAPTIVE_REACTION==='1',minQuality:Math.floor(num('MIN_QUALITY',0,0,100)),notional:num('NOTIONAL',100,1,100000),feeBps:num('FEE_BPS',6,0,100),latency:num('LATENCY_MS',150,0,10000),impactBps:num('IMPACT_BPS',3,0,100),mode:env.MODE??'observe',recoverPositions:env.RECOVER_POSITIONS==='1'&&(env.MODE??'observe')==='paper'};
 const risk={startBalance:num('START_BALANCE',1000,1,1e9),maxPositions:Math.floor(num('MAX_POSITIONS',3,1,100)),dailyLossPct:num('DAILY_LOSS_PCT',2,0.1,100),drawdownPct:num('DRAWDOWN_PCT',5,0.1,100),feeBps:config.feeBps,impactBps:config.impactBps};
 if(!['observe','paper'].includes(config.mode))throw Error('MODE must be observe or paper');
 const min=MARKET_MIN_VOLUME,minAv=MARKET_MIN_AV,scanMs=60000;
