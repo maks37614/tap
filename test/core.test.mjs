@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -413,4 +413,29 @@ test('optional estimated loss ceiling denies entry with recorded reason, default
  const other=replaySweep(true);other.book(100.09,12650);
  assert.ok(other.h.pos.stopRisk.available);
  assert.equal(other.h.pos.levelContext.tf,'unknown');
+});
+
+test('dynamic size respects actual stressed notional and risk budget in both directions',()=>{
+ const b=normalizeBook([[99.99,.5],[99.8,100]],[[100.01,.5],[100.2,100]],1000,1000);
+ for(const side of ['LONG','SHORT']){
+  const o={side,signalPrice:100,stop:side==='LONG'?99.5:100.5};
+  const cfg={notional:1000,minNotional:10,feeBps:6,impactBps:3};
+  const x=sizeByRisk(b,o,cfg,{lossUsd:1,notionalUsd:200});
+  assert.ok(x);assert.ok(x.fill.usd<=200);assert.ok(x.risk.estimatedLossUsd<=1);assert.ok(x.fill.usd>=10);
+  assert.equal(sizeByRisk(b,o,cfg,{lossUsd:.001,notionalUsd:200}),null);
+  assert.equal(sizeByRisk(b,o,cfg,null),null);
+ }
+});
+test('dynamic sizing refuses missing exit depth and crossed stop',()=>{
+ const b=normalizeBook([[99,.001]],[[100,100]],1000,1000);
+ const cfg={notional:100,minNotional:10,feeBps:6,impactBps:3};
+ assert.equal(sizeByRisk(b,{side:'LONG',signalPrice:100,stop:98},cfg,{lossUsd:100,notionalUsd:100}),null);
+ assert.equal(sizeByRisk(b,{side:'LONG',signalPrice:100,stop:99.5},cfg,{lossUsd:100,notionalUsd:100}),null);
+});
+test('delayed dynamic entry uses latest budget and does not fall back to fixed notional',()=>{
+ const {h,events,book}=replaySweep(true);h.config.dynamicSizing=true;h.config.minNotional=10;
+ h.config.sizingBudget=()=>({lossUsd:1,notionalUsd:50});
+ book(100.09,12650);assert.ok(h.pos);assert.ok(h.pos.entryUsd<=50);assert.equal(h.pos.sizing.mode,'risk');
+ const denied=replaySweep(true);denied.h.config.dynamicSizing=true;denied.h.config.sizingBudget=()=>null;
+ denied.book(100.09,12650);assert.equal(denied.h.pos,null);assert.ok(denied.events.some(e=>e.reason==='dynamic_size_unavailable'));
 });
