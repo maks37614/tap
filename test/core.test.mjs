@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -12,3 +12,41 @@ h.onBook(normalizeBook([[99.99,10]],[[100,10]],1100,1100),1100);assert.equal(h.p
 h.onBook(normalizeBook([[99.99,10]],[[100,10]],1150,1150),1150);assert.equal(h.pos.entry,100);
 h.pending={kind:'exit',due:1300,reason:'test'};
 h.onBook(normalizeBook([[101,10]],[[101.01,10]],1300,1300),1300);assert.equal(h.pos,null);const e=events.find(x=>x.type==='closed');assert.ok(Math.abs(e.net-(1-201*0.0006))<1e-9)});
+
+test('session levels use only completed local session with DST and no missing bars',()=>{
+  const start=Date.UTC(2026,6,1,7),rows=Array.from({length:102},(_,i)=>({t:start+i*300000,l:100,h:102,c:101}));
+  assert.equal(sessionLevels(rows,start+101*300000).length,0);
+  assert.equal(sessionLevels(rows,start+102*300000).filter(x=>x.session==='London').length,2);
+  assert.equal(sessionLevels(rows.filter((_,i)=>i!==4),start+102*300000).length,0);
+});
+test('independent contacts and reaction horizon excludes later ticks',()=>{
+  const events=[],h=new Hunter('x',e=>events.push(e),{mode:'observe'});
+  h.setLevels([{id:'a',p:100,side:'LONG'},{id:'b',p:99.7,side:'LONG'}]);
+  const tick=(p,t)=>{h.onBook(normalizeBook([[p-.01,10]],[[p+.01,10]],t,t),t);h.onTrade({p,q:5,side:'SELL',exchangeAt:t},t)};
+  tick(101,1000);tick(100,2000);tick(99.7,3000);
+  assert.equal(h.contacts.size,2);
+  tick(100.3,4000);
+  const c=[...h.contacts.values()][0];
+  assert.equal(c.samples[250].observedMs,0);
+  assert.equal(c.samples[250].peak,0);
+  h.reset('gap');assert.equal(h.contacts.size,0);
+  assert.equal(events.filter(e=>e.type==='contact_aborted').length,2);
+});
+test('rapid breakthrough is consumed and not rearmed under a new nearby level id',()=>{
+  const events=[],h=new Hunter('x',e=>events.push(e),{mode:'observe'});
+  const tick=(p,t)=>{h.onBook(normalizeBook([[p-.01,10]],[[p+.01,10]],t,t),t);h.onTrade({p,q:5,side:'SELL',exchangeAt:t},t)};
+  h.setLevels([{id:'a',p:100,side:'LONG'}]);tick(101,1000);tick(99.5,2000);
+  assert.ok(events.some(e=>e.reason==='rapid_through_level'));
+  h.setLevels([{id:'replacement',p:100.01,side:'LONG'}]);tick(101,3000);tick(100.01,4000);
+  assert.equal(h.contacts.size,0);
+});
+test('baseline excludes current partial second and fills quiet seconds',()=>{
+  const h=new Hunter('x',()=>{},{mode:'observe'});
+  h.updateBaseline({usd:20},1000);h.updateBaseline({usd:30},1100);h.updateBaseline({usd:100},4000);
+  assert.equal(JSON.stringify(h.baseline),JSON.stringify([50,0,0]));assert.equal(h.bucketUsd,100);
+});
+test('fill evidence records actual swept price levels and exchange timestamp',()=>{
+  const b=normalizeBook([[99,1]],[[100,1],[101,1]],100,90),fill=sweep(b,'BUY',2);
+  assert.equal(JSON.stringify(fill.levels),JSON.stringify([[100,1],[101,1]]));assert.equal(fill.exchangeAt,90);
+});
+test('invalid timestamps cannot produce executable depth',()=>{assert.equal(normalizeBook([[99,1]],[[100,1]],0,NaN),null)});
