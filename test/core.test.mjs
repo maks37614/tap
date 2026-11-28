@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,opposingDepthEvidence,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -711,4 +711,43 @@ test('impulse entry cannot revive after a transient loss of reclaim during execu
  tick(100.09,12550,2);tick(100.10,12600,2);tick(100.11,12800,20);tick(100.145,12850,20);
  assert.ok(h.pending);tick(99.99,12900,2,'SELL');assert.equal(h.pending,null);
  book(100.145,13000);assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='lost_reclaim_during_impulse_delay'));
+});
+
+test('opposing depth uses equal midprice bands and detects only persistent obstacles before required reward',()=>{
+ const b=normalizeBook([[99.99,100],[99.95,100],[99.8,1]],[[100.01,100],[100.05,3000],[100.2,1],[101,5000]],1000,1000);
+ const w=new VisibleWalls();w.samples.asks=Array(10).fill(1000);
+ w.sides.asks.set(100.05,{price:100.05,usd:300150,minUsd:300150,firstAt:400,lastAt:1000,updates:4});
+ w.sides.asks.set(101,{price:101,usd:505000,minUsd:505000,firstAt:400,lastAt:1000,updates:4});
+ const plan={target:.9,cost:.18,risk:.1},x=opposingDepthEvidence(b,'LONG',100,plan,w,1000,1000);
+ assert.equal(x.state,'observed_obstacle');assert.equal(x.nearestObstacle.price,100.05);assert.equal(x.obstacleCount,1);
+ assert.equal(x.bandComplete,true);assert.ok(x.imbalance<0);assert.equal(x.targetCoverage,'complete');
+ assert.equal(opposingDepthEvidence(b,'LONG',100,plan,w,1000,200000).state,'no_observed_obstacle');
+ w.sides.asks.get(100.05).firstAt=900;
+ assert.equal(opposingDepthEvidence(b,'LONG',100,plan,w,1000,1000).state,'no_observed_obstacle');
+});
+test('partial depth never implies a complete favorable corridor or comparable imbalance',()=>{
+ const b=normalizeBook([[99.99,10]],[[100.01,10]],1000,1000),w=new VisibleWalls();
+ w.samples.bids=Array(10).fill(1000);
+ const x=opposingDepthEvidence(b,'SHORT',100,{target:.9,cost:.18,risk:.1},w,1000,50);
+ assert.equal(x.state,'unknown');assert.equal(x.targetCoverage,'partial');assert.equal(x.requiredCoverage,'partial');assert.equal(x.imbalance,null);
+});
+test('opposing wall detection mirrors short and does not count stale or unobserved wall quantities',()=>{
+ const b=normalizeBook([[99.99,100],[99.95,3000],[99,1]],[[100.01,100],[100.05,100],[100.2,1]],1000,1000);
+ const w=new VisibleWalls();w.samples.bids=Array(10).fill(1000);
+ w.sides.bids.set(99.95,{price:99.95,usd:299850,minUsd:299850,firstAt:400,lastAt:1000,updates:4});
+ const plan={target:.9,cost:.18,risk:.1};
+ assert.equal(opposingDepthEvidence(b,'SHORT',100,plan,w,1000,50).state,'observed_obstacle');
+ assert.equal(opposingDepthEvidence(b,'SHORT',100,plan,w,1600,50).state,'no_observed_obstacle');
+ const thin=normalizeBook([[99.99,100],[99.95,1],[99,1]],[[100.01,100],[100.2,1]],1000,1000);
+ assert.equal(opposingDepthEvidence(thin,'SHORT',100,plan,w,1000,50).state,'no_observed_obstacle');
+});
+test('optional opposing guard rechecks actual book after delayed entry; default remains observational',()=>{
+ for(const enabled of [true,false]){
+  const {h,events}=replaySweep(true);h.config.opposingWallGuard=enabled;
+  h.visibleWalls.samples.asks=Array(10).fill(1000);
+  h.visibleWalls.sides.asks.set(100.1,{price:100.1,usd:400400,minUsd:400400,firstAt:12000,lastAt:12500,updates:4});
+  h.onBook(normalizeBook([[100.08,100],[99.98,100],[99.95,100]],[[100.1,4000],[100.8,100]],12650,12650),12650);
+  if(enabled){assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='opposing_wall_after_signal'))}
+  else {assert.ok(h.pos);assert.equal(h.pos.opposingDepth.state,'observed_obstacle')}
+ }
 });
