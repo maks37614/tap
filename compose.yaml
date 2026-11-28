@@ -3,6 +3,7 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      OPPOSING_WALL_GUARD: ${OPPOSING_WALL_GUARD:-0}
       ENTRY_TIMING: ${ENTRY_TIMING:-reaction}
       STANDALONE_RESEARCH: ${STANDALONE_RESEARCH:-0}
       CONTEXTUAL_REACTION: ${CONTEXTUAL_REACTION:-0}
