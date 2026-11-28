@@ -422,6 +422,62 @@ export class VisibleWalls{
     return {threshold,baselineReady:ready,largest:walls[0]??null,persistent:walls.find(w=>w.persistent)??null};
   }
 }
+// Independent observation only. These candidates never enter Hunter.levels or pending orders.
+export function standaloneCandidates(previous,t,book,walls,levels,now){
+  if(!previous||!book||now-previous.at>1000||now<previous.at||!Number.isFinite(previous.p)||previous.p<=0||!Number.isFinite(t.p)||t.p<=0||previous.p===t.p)return [];
+  const side=t.p<previous.p?'LONG':'SHORT',dir=side==='LONG'?1:-1,key=side==='LONG'?'bids':'asks';
+  const crossed=p=>{
+    const before=dir*pct(previous.p,p),after=dir*pct(t.p,p);
+    return before>=.03&&before<=.4&&after<=0&&after>=-.25&&!levels.some(l=>l.side===side&&Math.abs(pct(p,l.p))<.12);
+  };
+  const out=[];
+  if(walls.samples[key].length>=10){
+    const threshold=walls.thresholds[key];
+    const candidates=[...walls.sides[key].values()].filter(w=>w.minUsd>=threshold&&w.updates>=3&&w.lastAt-w.firstAt>=500&&w.firstAt<=previous.at&&now>=w.lastAt&&now-w.lastAt<=500&&crossed(w.price));
+    candidates.sort((a,b)=>Math.abs(a.price-previous.p)-Math.abs(b.price-previous.p)||b.usd-a.usd);
+    if(candidates.length){const w=candidates[0];out.push({source:'wall',side,p:w.price,wall:{...w},threshold})}
+  }
+  const steps=new Set([roundPriceEvidence(previous.p)?.step,roundPriceEvidence(t.p)?.step]);
+  const prices=[...steps].filter(step=>step>0).map(step=>Number(((dir===1?Math.floor(previous.p/step):Math.ceil(previous.p/step))*step).toPrecision(12))).filter(p=>p>0&&crossed(p));
+  prices.sort((a,b)=>Math.abs(a-previous.p)-Math.abs(b-previous.p));
+  if(prices.length)out.push({source:'round',side,p:prices[0]});
+  return out;
+}
+const standaloneHorizons=[1000,3000,5000,10000];
+export class StandaloneStudies{
+  constructor(emit,idFactory){this.emit=emit;this.idFactory=idFactory;this.active=new Map();this.recent=[];}
+  abort(reason,now){for(const c of this.active.values())this.emit('standalone_aborted',{id:c.id,source:c.source,side:c.side,reason,samples:c.samples,at:now});this.active.clear();this.recent=[];}
+  advance(now){
+    for(const [id,c] of this.active){
+      for(const ms of standaloneHorizons){
+        const end=c.at+ms;
+        if(now>end&&!Object.hasOwn(c.samples,ms)){
+          const last=c.last;
+          c.samples[ms]=last&&end-last.at>=0&&end-last.at<=500?{observedMs:last.at-c.at,movePct:last.movePct,peakPct:c.peak,worstPct:c.worst}:null;
+        }
+      }
+      if(now>c.at+10000){this.emit('standalone_outcome',{id,source:c.source,side:c.side,levelPrice:c.p,samples:c.samples,firstEvent:c.firstEvent,tradeCount:c.tradeCount,wallContinuity:c.wallContinuity,at:now});this.active.delete(id)}
+    }
+  }
+  book(book,now){this.advance(now);for(const c of this.active.values())if(c.wall)c.wallContinuity=wallContinuity(c.wall,book,c.side);}
+  trade(previous,t,book,walls,levels,now,eligible){
+    this.advance(now);
+    for(const c of this.active.values()){
+      const move=pct(t.p,c.p)*(c.side==='LONG'?1:-1);
+      c.peak=Math.max(c.peak,move);c.worst=Math.min(c.worst,move);c.last={at:now,movePct:move};c.tradeCount++;
+      if(!c.firstEvent){if(move<-.25)c.firstEvent={type:'breach',ms:now-c.at};else if(move>=.08)c.firstEvent={type:'reaction',ms:now-c.at}}
+    }
+    if(!eligible)return;
+    this.recent=this.recent.filter(x=>now-x.at<60000);
+    for(const candidate of standaloneCandidates(previous,t,book,walls,levels,now)){
+      if(this.active.size>=8||this.recent.some(x=>x.source===candidate.source&&x.side===candidate.side&&Math.abs(pct(x.p,candidate.p))<.12))continue;
+      const move=pct(t.p,candidate.p)*(candidate.side==='LONG'?1:-1);
+      const c={...candidate,id:this.idFactory(),at:now,last:{at:now,movePct:move},peak:move,worst:move,tradeCount:1,firstEvent:null,samples:{},wallContinuity:candidate.wall?wallContinuity(candidate.wall,book,candidate.side):null};
+      this.active.set(c.id,c);this.recent.push({...candidate,at:now,wall:undefined});if(this.recent.length>64)this.recent.shift();
+      this.emit('standalone_contact',{id:c.id,source:c.source,side:c.side,levelPrice:c.p,price:t.p,wall:c.wall??null,threshold:c.threshold??null,at:now});
+    }
+  }
+}
 // Experimental net-profit retracement trigger. A trigger is not a guaranteed fill.
 export function profitProtection(peak,net){
   if(!Number.isFinite(peak)||!Number.isFinite(net)||peak<.20)return {armed:false,trigger:false,floor:null};
@@ -456,7 +512,7 @@ export function updateExitStudy(study,book,now){
 }
 export class Hunter{
   constructor(key,emit,config){
-    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,recovery:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null,priceSamples:[],lastPriceBucket:null,tradeSizes:[],sizeBucket:null,sizeBase:0,sizeReady:false,chartBars:[],spreadSamples:[],chartSegment:0,eligibility:null,flowCache:null,impulseCache:null,regimeCache:null,baselineMedian:0,visibleWalls:new VisibleWalls(),exitStudies:new Map()});
+    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,recovery:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null,priceSamples:[],lastPriceBucket:null,tradeSizes:[],sizeBucket:null,sizeBase:0,sizeReady:false,chartBars:[],spreadSamples:[],chartSegment:0,eligibility:null,flowCache:null,impulseCache:null,regimeCache:null,baselineMedian:0,visibleWalls:new VisibleWalls(),exitStudies:new Map(),standalone:new StandaloneStudies((type,data)=>this.log(type,data),()=>('study-'+(this.config.idFactory??randomUUID)()))});
   }
   log(type,data={}){this.emit({type,key:this.key,...data,at:this.eventAt??Date.now()})}
   setLevels(levels,now=Date.now()){
@@ -475,6 +531,7 @@ export class Hunter{
     const previouslyExpired=this.config.marketFilter&&this.eligibility?.allowed===true&&now>=this.eligibility.until;
     this.eligibility=e;this.config.record?.({kind:'eligibility',key:this.key,at:now,eligibility:e});
     if(previouslyExpired||!this.marketAllowed(now)){
+      this.standalone.abort('market_filter',now);
       this.armed.clear();this.approaches.clear();for(const c of this.contacts.values())c.invalidated=true;
       if(this.pending?.kind==='entry'){this.log('order_rejected',{id:this.pending.id,reason:'market_filter_interrupted',order:this.pending});this.pending=null}
     }
@@ -499,7 +556,7 @@ export class Hunter{
   reset(reason,now=Date.now()){
     this.eventAt=now;
     this.config.record?.({kind:'reset',key:this.key,at:now,reason});
-    this.chartSegment++;this.chartBars=[];this.spreadSamples=[];this.visibleWalls=new VisibleWalls();
+    this.chartSegment++;this.chartBars=[];this.spreadSamples=[];this.standalone.abort(reason,now);this.visibleWalls=new VisibleWalls();
     for(const study of this.exitStudies.values())this.log('post_exit_aborted',{id:study.id,reason,samples:study.samples});
     this.exitStudies.clear();
     if(this.pos){if(this.pos.chart)this.pos.chart.gap=true;this.log('unresolved',{reason,position:this.pos});this.blocked=true;if(this.config.recoverPositions)this.recovery={...this.pos};this.pos=null}
@@ -517,6 +574,7 @@ export class Hunter{
     if(!book||Math.abs(now-book.exchangeAt)>2500){this.reset('invalid_or_stale_book',now);return}
     this.pruneTradeWindow(now);
     const previous=this.book;this.book=book;this.visibleWalls.update(book,now);
+    if(this.config.standaloneResearch){if(!this.marketAllowed(now)||this.config.researchAllowed?.()===false)this.standalone.abort('research_not_allowed',now);else if(this.freshBook(now))this.standalone.book(book,now)}
     const spreadAt=Math.floor(now/1000)*1000;
     if(this.spreadSamples.at(-1)?.at!==spreadAt){this.spreadSamples.push({at:spreadAt,spread:book.spread});if(this.spreadSamples.length>60)this.spreadSamples.shift()}
     if(this.freshBook(now))for(const [id,study] of this.exitStudies){if(updateExitStudy(study,book,now)){this.log('post_exit_outcome',{id,exitReason:study.reason,realizedPct:study.realizedPct,samples:study.samples,count:study.count,bestDeltaPct:study.bestDeltaPct,worstDeltaPct:study.worstDeltaPct});this.exitStudies.delete(id)}}
@@ -560,6 +618,7 @@ export class Hunter{
     this.eventAt=now;
     this.config.record?.({kind:'trade',key:this.key,at:now,trade:t});
     if(![t.p,t.q,t.exchangeAt,now].every(Number.isFinite)||t.p<=0||t.q<=0||!['BUY','SELL'].includes(t.side)||Math.abs(now-t.exchangeAt)>2500)return;
+    const previousTrade=this.lastTrade;
     t={...t,at:now,usd:t.p*t.q};this.lastTrade=t;
     appendTradeBar(this.chartBars,t,now);
     if(this.pos?.chart)appendTradeBar(this.pos.chart.bars,t,now);
@@ -571,6 +630,11 @@ export class Hunter{
     this.updateBaseline(t,now);
     const pb=Math.floor(now/250);if(pb!==this.lastPriceBucket){this.lastPriceBucket=pb;this.priceSamples.push(t.p);if(this.priceSamples.length>40)this.priceSamples.shift()}
     if(this.blocked)return;
+    if(this.config.standaloneResearch){
+      if(!this.marketAllowed(now)||this.config.researchAllowed?.()===false)this.standalone.abort('research_not_allowed',now);
+      else if(this.fresh(now))this.standalone.trade(previousTrade,t,this.book,this.visibleWalls,this.levels,now,true);
+      else this.standalone.abort('stale_book',now);
+    }
     for(const c of this.contacts.values())this.evaluate(c,t,now);
     if(!this.marketAllowed(now)){this.armed.clear();this.approaches.clear();for(const c of this.contacts.values())c.invalidated=true;return}
     if(!this.fresh(now)||this.config.researchAllowed?.()===false)return;
