@@ -57,13 +57,13 @@ if(env.DASHBOARD!=='0'){
   const server=serveDashboard({host:env.DASHBOARD_HOST??'127.0.0.1',port:Math.floor(num('DASHBOARD_PORT',8787,1,65535)),token:env.DASHBOARD_TOKEN??'',chart:id=>view.chart(id),snapshot:()=>{
     const now=Date.now();return {at:now,mode:config.mode,startBalance:risk.startBalance,account:accountSnapshot(prior.account,risk,now),auditInvalid:prior.invalid+prior.account.invalid,
       symbols:[...liveHunters.values()].map(h=>symbolStatus(h,now)).sort((a,b)=>a.key.localeCompare(b.key)),
-      positions:[...prior.open].map(([id,row])=>({...row,unresolved:prior.account.open.get(id)?.unresolved??true})),market:[...marketScans.values()],view:view.snapshot(),diagnostics:diag.snapshot(),storage:{...storage,latched:storageLatch}};
+      positions:[...prior.open].map(([id,row])=>({...row,unresolved:prior.account.open.get(id)?.unresolved??true})),market:[...marketScans.values()].map(m=>({...m,loadedNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)).length,liveNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)&&h.fresh(now)&&!h.blocked).length})),view:view.snapshot(),diagnostics:diag.snapshot(),storage:{...storage,latched:storageLatch}};
   },onError:e=>emit({type:'error',key:'dashboard',at:Date.now(),reason:e.message})});
   stops.push(()=>{server.close();server.closeAllConnections()});
 }
 refreshers.push(setInterval(()=>emit({type:'account_snapshot',at:Date.now(),account:accountSnapshot(prior.account,risk)}),60000));
 async function launch(v,recoveryOnly=false){
-  const hunters=new Map(),feeds=new Map(),loaded=new Map(),eligibility=new Map(),tickers=new Map(),activities=new Map(),retryHistory=new Map();
+  const hunters=new Map(),feeds=new Map(),loaded=new Map(),eligibility=new Map(),tickers=new Map(),retryHistory=new Map();
   let scanning=false,reconciling=false,pool=[];
   const idle=h=>!h.pos&&!h.recovery&&!h.pending&&!h.contacts.size;
   function setGate(symbol,e,now=Date.now()){
@@ -98,7 +98,7 @@ async function launch(v,recoveryOnly=false){
       const next=new Set(rows.map(r=>r.symbol));
       for(const symbol of eligibility.keys())if(!next.has(symbol)){
         setGate(symbol,{allowed:false,reason:'volume_below_floor',until:0});
-        eligibility.delete(symbol);tickers.delete(symbol);activities.delete(symbol);retryHistory.delete(symbol);
+        eligibility.delete(symbol);tickers.delete(symbol);retryHistory.delete(symbol);
       }
       pool=rows.map(r=>r.symbol);for(const row of rows)tickers.set(row.symbol,row);
       // Probe EVERY 24h-qualified symbol; batches pace REST rather than limit coverage.
@@ -107,7 +107,7 @@ async function launch(v,recoveryOnly=false){
         await Promise.all(pool.slice(i,i+4).map(async symbol=>{
           attempted++;
           try{
-            const a=minuteActivity(await activityHistory(v,symbol));activities.set(symbol,a);
+            const a=minuteActivity(await activityHistory(v,symbol));
             setGate(symbol,marketEligibility(tickers.get(symbol),a,Date.now()));
           }catch(e){
             failed++;activities.delete(symbol);setGate(symbol,{allowed:false,reason:'av_probe_failed',until:0});
@@ -137,6 +137,7 @@ async function launch(v,recoveryOnly=false){
       // Separate history loading from screening, so slow history does not delay AV refresh.
       for(const symbol of desired){
         if(stopping||storageLatch)break;
+        const e=eligibility.get(symbol);if(!e?.allowed||Date.now()>=e.until)continue;
         if(hunters.has(symbol)||Date.now()<(retryHistory.get(symbol)??0))continue;
         try{await load(symbol)}catch(e){retryHistory.set(symbol,Date.now()+60000);emit({type:'error',venue:v,symbol,at:Date.now(),reason:'history_or_feed:'+e.message})}
         await new Promise(r=>setTimeout(r,1000));
