@@ -2,6 +2,7 @@ import {mkdirSync,appendFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {Hunter,levelsFrom} from './core.mjs';
 import {universeRows,history,feed,activityHistory} from './exchanges.mjs';
+import {createBinancePool} from './binance-pool.mjs';
 import {readAuditState,reduceAudit} from './audit.mjs';
 import {minuteActivity,marketEligibility,marketCoverage,MARKET_MIN_VOLUME,MARKET_MIN_AV} from './activity.mjs';
 import {entryGuard,accountSnapshot} from './account.mjs';
@@ -51,13 +52,14 @@ refreshers.push(setInterval(()=>{
 config.researchAllowed=()=>!storageLatch;
 config.record=tape?.record;
 config.entryGuard=(key,notional,now)=>storageLatch?'storage_guard':prior.invalid?'audit_invalid':entryGuard(prior.account,risk,key,notional,now);
+const binancePool=createBinancePool(emit);
 const diag=diagnostics();
 stops.push(()=>diag.close());
 if(env.DASHBOARD!=='0'){
   const server=serveDashboard({host:env.DASHBOARD_HOST??'127.0.0.1',port:Math.floor(num('DASHBOARD_PORT',8787,1,65535)),token:env.DASHBOARD_TOKEN??'',chart:id=>view.chart(id),snapshot:()=>{
     const now=Date.now();return {at:now,mode:config.mode,startBalance:risk.startBalance,account:accountSnapshot(prior.account,risk,now),auditInvalid:prior.invalid+prior.account.invalid,
       symbols:[...liveHunters.values()].map(h=>symbolStatus(h,now)).sort((a,b)=>a.key.localeCompare(b.key)),
-      positions:[...prior.open].map(([id,row])=>({...row,unresolved:prior.account.open.get(id)?.unresolved??true})),market:[...marketScans.values()].map(m=>({...m,loadedNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)).length,liveNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)&&h.fresh(now)&&!h.blocked).length})),view:view.snapshot(),diagnostics:diag.snapshot(),storage:{...storage,latched:storageLatch}};
+      positions:[...prior.open].map(([id,row])=>({...row,unresolved:prior.account.open.get(id)?.unresolved??true})),market:[...marketScans.values()].map(m=>({...m,loadedNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)).length,liveNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)&&h.fresh(now)&&!h.blocked).length})),view:view.snapshot(),diagnostics:{...diag.snapshot(),binance:binancePool.stats()},storage:{...storage,latched:storageLatch}};
   },onError:e=>emit({type:'error',key:'dashboard',at:Date.now(),reason:e.message})});
   stops.push(()=>{server.close();server.closeAllConnections()});
 }
@@ -86,7 +88,7 @@ async function launch(v,recoveryOnly=false){
     config.record?.({kind:'seed',key:h.key,at:Date.now(),used:[...h.used],usedZones:h.usedZones,blocked:h.blocked});
     h.setEligibility(eligibility.get(symbol)??{allowed:false,reason:'recovery_only',until:0});
     h.setLevels(levelsFrom(candles));hunters.set(symbol,h);liveHunters.set(h.key,h);loaded.set(symbol,recover?0:Date.now());
-    feeds.set(symbol,feed(v,[symbol],new Map([[symbol,h]]),emit));
+    feeds.set(symbol,v==='binance'?binancePool.add(symbol,h):feed(v,[symbol],new Map([[symbol,h]]),emit));
     emit({type:'symbol_added',venue:v,symbol,at:Date.now()});
   }
   async function scan(){
@@ -110,7 +112,7 @@ async function launch(v,recoveryOnly=false){
             const a=minuteActivity(await activityHistory(v,symbol));
             setGate(symbol,marketEligibility(tickers.get(symbol),a,Date.now()));
           }catch(e){
-            failed++;activities.delete(symbol);setGate(symbol,{allowed:false,reason:'av_probe_failed',until:0});
+            failed++;setGate(symbol,{allowed:false,reason:'av_probe_failed',until:0});
           }
         }));
         if(i+4<pool.length)await new Promise(r=>setTimeout(r,500));
@@ -156,5 +158,5 @@ async function launch(v,recoveryOnly=false){
 }
 if(config.recoverPositions&&[...prior.open.values()].some(p=>p.key.startsWith('bybit:')))venues.push('bybit');
 for(const v of venues)launch(v,v!=='binance').catch(e=>{emit({type:'error',venue:v,at:Date.now(),reason:e.message});if(!stopping)process.exitCode=1});
-async function stop(){if(stopping)return;stopping=true;for(const f of stops)f();for(const t of refreshers)clearInterval(t);await tape?.close();process.exit(0)}
+async function stop(){if(stopping)return;stopping=true;for(const f of stops)f();for(const t of refreshers)clearInterval(t);binancePool.close();await tape?.close();process.exit(0)}
 process.on('SIGTERM',stop);process.on('SIGINT',stop);
