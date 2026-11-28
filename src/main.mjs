@@ -34,7 +34,7 @@ function emit(e){
 emit({type:'start',at:Date.now(),config,risk,venues,max,min,priorUnresolved:prior.open.size,invalidAuditRows:prior.invalid,account:accountSnapshot(prior.account,risk)});
 const tape=env.RECORD_TAPE==='1'?createTape(dir,num('TAPE_MAX_MB',256,1,4096)*1024*1024,{config:{...config},risk,counterfactualReplay:true},emit):null;
 config.record=tape?.record;
-config.entryGuard=(key,notional,now)=>entryGuard(prior.account,risk,key,notional,now);
+config.entryGuard=(key,notional,now)=>prior.invalid?'audit_invalid':entryGuard(prior.account,risk,key,notional,now);
 refreshers.push(setInterval(()=>emit({type:'account_snapshot',at:Date.now(),account:accountSnapshot(prior.account,risk)}),60000));
 async function launch(v){
   const hunters=new Map(),feeds=new Map(),loaded=new Map(),activityCache=new Map();let cursor=0;
