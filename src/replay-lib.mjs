@@ -13,7 +13,7 @@ export function makeReplay(emit,options={}){
     if(!started){
       if(e.kind!=='start'||e.schema!==1)throw Error('Unsupported or missing tape header');
       started=true;
-      config={minQuality:0,notional:100,feeBps:6,impactBps:3,latency:150,...e.metadata?.config,...options,mode,record:undefined,idFactory:()=>String(++id)};
+      config={adaptiveReaction:false,minQuality:0,notional:100,feeBps:6,impactBps:3,latency:150,...e.metadata?.config,...options,mode,record:undefined,idFactory:()=>String(++id)};
       for(const k of ['notional','feeBps','impactBps','latency'])if(!Number.isFinite(config[k])||config[k]<0||k==='notional'&&config[k]===0)throw Error('Invalid replay '+k);
       if(!Number.isFinite(config.minQuality)||config.minQuality<0||config.minQuality>100)throw Error('Invalid replay minQuality');
       risk={startBalance:1000,maxPositions:3,dailyLossPct:2,drawdownPct:5,...e.metadata?.risk,...options.risk,feeBps:config.feeBps,impactBps:config.impactBps};
@@ -41,6 +41,6 @@ export function makeReplay(emit,options={}){
   return {apply,summary(){
     const open=[...account.open].map(([id,p])=>({id,...p}));
     return {rows,ended,reason,complete:ended&&reason==='shutdown',mode,symbols:hunters.size,openContacts:[...hunters.values()].reduce((n,h)=>n+h.contacts.size,0),
-      account:mode==='paper'&&risk?accountSnapshot(account,risk,lastAt):null,unmatchedEntries:open,config:config?{minQuality:config.minQuality,notional:config.notional,feeBps:config.feeBps,impactBps:config.impactBps,latency:config.latency}:null};
+      account:mode==='paper'&&risk?accountSnapshot(account,risk,lastAt):null,unmatchedEntries:open,config:config?{adaptiveReaction:config.adaptiveReaction,minQuality:config.minQuality,notional:config.notional,feeBps:config.feeBps,impactBps:config.impactBps,latency:config.latency}:null};
   }};
 }
