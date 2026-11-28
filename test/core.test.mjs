@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -328,4 +328,43 @@ test('pending reaction entry rejects loss of visible support',()=>{
  const {h,events}=replaySweep(true);
  h.onBook(normalizeBook([[100.08,.1],[99.98,.1]],[[100.1,100]],12650,12650),12650);
  assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='depth_lost_after_signal'));
+});
+
+test('profit protection uses net peak and does not arm before costs are recovered',()=>{
+ assert.equal(profitProtection(.19,.01).armed,false);
+ assert.equal(profitProtection(.3,.19).trigger,false);
+ assert.equal(profitProtection(.3,.17).trigger,true);
+ assert.equal(profitProtection(.3,NaN).armed,false);
+});
+test('experimental profit retracement triggers on delayed book, default remains off',()=>{
+ for(const enabled of [false,true]){
+  const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',feeBps:6,impactBps:0,latency:150,profitProtection:enabled});
+  h.pos={id:'a',side:'LONG',entry:100,entryUsd:100,exitUsd:0,qty:1,remaining:1,stop:99,at:1000,peak:0,target:.9};
+  h.onBook(normalizeBook([[100.45,10]],[[100.46,10]],1100,1100),1100);
+  h.onBook(normalizeBook([[100.30,10]],[[100.31,10]],1200,1200),1200);
+  assert.equal(h.pending?.reason,enabled?'profit_retracement':undefined);
+  if(enabled){h.onBook(normalizeBook([[100.28,10]],[[100.29,10]],1350,1350),1350);assert.equal(h.pos,null);assert.equal(h.exitStudies.size,1)}
+ }
+});
+test('post-exit study uses causal horizons, net costs and missing observations',()=>{
+ const p={side:'LONG',qty:1,entryUsd:100,feeBps:6,impactBps:0};
+ const study={at:1000,position:p,realizedPct:.1,samples:{},last:null,count:0,bestDeltaPct:null,worstDeltaPct:null};
+ const book=(price,at)=>normalizeBook([[price,2]],[[price+.01,2]],at,at);
+ updateExitStudy(study,book(100.3,1900),1900);
+ updateExitStudy(study,book(101,2100),2100);
+ assert.equal(study.samples[1000].observedMs,900);
+ assert.ok(Math.abs(study.samples[1000].netPct-(.3-200.3*.0006))<1e-9);
+ updateExitStudy(study,book(102,4100),4100);
+ assert.equal(study.samples[3000],null);
+ assert.equal(updateExitStudy(study,book(103,31001),31001),true);
+ assert.equal(study.samples[30000],null);
+ assert.equal(postExitMark(normalizeBook([[100,.5]],[[101,2]],1,1),p),null);
+ const short=postExitMark(normalizeBook([[99.69,2]],[[99.7,2]],1,1),{...p,side:'SHORT'});
+ assert.ok(Math.abs(short.netPct-(.3-199.7*.0006))<1e-9);
+});
+test('feed gap aborts research without fabricating post-exit result',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',feeBps:6});
+ h.eventAt=1000;h.closePosition('target',{id:'a',side:'LONG',qty:1,entryUsd:100,exitUsd:101});
+ h.reset('gap',2000);assert.equal(h.exitStudies.size,0);
+ assert.ok(events.some(e=>e.type==='post_exit_aborted'));assert.ok(!events.some(e=>e.type==='post_exit_outcome'));
 });
