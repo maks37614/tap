@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -571,4 +571,40 @@ test('expired eligibility cannot revive pending entry on renewal without a marke
  assert.equal(h.pending,null);assert.ok([...h.contacts.values()].every(c=>c.invalidated));assert.ok(events.some(e=>e.reason==='market_filter_interrupted'));
  h.pending={kind:'exit',due:12700};h.setEligibility({allowed:false,until:0},12601);
  assert.equal(h.pending.kind,'exit');
+});
+
+test('standalone wall requires a warmed baseline, prior persistence, actual crossing and no historical overlap',()=>{
+ const w=new VisibleWalls(),p={p:100.1,at:10000},t={p:100,at:10100};
+ const b=normalizeBook([[100,3000],[99.99,10]],[[100.11,10]],10000,10000);
+ w.samples.bids=Array(10).fill(1000);w.thresholds.bids=200000;
+ w.sides.bids.set(100,{price:100,usd:300000,minUsd:300000,firstAt:9400,lastAt:10000,updates:4});
+ assert.ok(standaloneCandidates(p,t,b,w,[],10100).some(x=>x.source==='wall'));
+ assert.equal(standaloneCandidates(p,t,b,w,[{side:'LONG',p:100}],10100).length,0);
+ assert.equal(standaloneCandidates(p,{p:100.01},b,w,[],10100).length,0);
+ w.sides.bids.get(100).firstAt=9900;
+ assert.ok(!standaloneCandidates(p,t,b,w,[],10100).some(x=>x.source==='wall'));
+ w.samples.bids=[];assert.ok(!standaloneCandidates(p,t,b,w,[],10100).some(x=>x.source==='wall'));
+});
+test('standalone round test recognizes gradual crossing symmetrically, not a near miss',()=>{
+ const w=new VisibleWalls(),b=normalizeBook([[99.99,10]],[[100.01,10]],1000,1000);
+ for(const [side,prior,previous,p] of [['LONG',100.1,100.01,100],['SHORT',99.9,99.99,100]]){
+  const a=standaloneCandidates({p:previous,at:900},{p},b,w,[],1000,[{p:prior,at:500}]);
+  assert.ok(a.some(x=>x.source==='round'&&x.side===side&&x.p===100));
+ }
+});
+test('standalone research never creates a paper order and finalizes causal horizons with missing data',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',standaloneResearch:true,latency:150,feeBps:6,notional:100});
+ const tick=(p,t)=>{h.onBook(normalizeBook([[p-.01,10]],[[p+.01,10]],t,t),t);h.onTrade({p,q:1,side:'SELL',exchangeAt:t},t)};
+ tick(100.1,1000);tick(100,1100);assert.equal(h.standalone.active.size,1);
+ tick(100.1,2000);tick(100.2,2200);
+ h.onBook(normalizeBook([[100.19,10]],[[100.21,10]],11101,11101),11101);
+ const e=events.find(x=>x.type==='standalone_outcome');
+ assert.ok(e);assert.equal(e.firstEvent.type,'reaction');assert.equal(e.samples[1000].observedMs,900);assert.equal(e.samples[3000],null);
+ assert.equal(h.pos,null);assert.equal(h.pending,null);assert.ok(!events.some(x=>x.type==='entry'||x.type==='signal'));
+});
+test('standalone observation aborts on feed reset rather than manufacturing outcome',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'observe',standaloneResearch:true});
+ for(const [p,t] of [[100.1,1000],[100,1100]]){h.onBook(normalizeBook([[p-.01,10]],[[p+.01,10]],t,t),t);h.onTrade({p,q:1,side:'SELL',exchangeAt:t},t)}
+ assert.equal(h.standalone.active.size,1);h.reset('gap',1200);
+ assert.equal(h.standalone.active.size,0);assert.ok(events.some(e=>e.type==='standalone_aborted'));assert.ok(!events.some(e=>e.type==='standalone_outcome'));
 });
