@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -50,3 +50,25 @@ test('fill evidence records actual swept price levels and exchange timestamp',()
   assert.equal(JSON.stringify(fill.levels),JSON.stringify([[100,1],[101,1]]));assert.equal(fill.exchangeAt,90);
 });
 test('invalid timestamps cannot produce executable depth',()=>{assert.equal(normalizeBook([[99,1]],[[100,1]],0,NaN),null)});
+
+test('compression requires shrinking bounces and faster returns',()=>{
+  assert.ok(compression({bounces:[{size:.12,at:100},{size:.08,at:400},{size:.05,at:550}]}).highRisk);
+  assert.equal(compression({bounces:[{size:.12,at:100},{size:.08,at:400},{size:.05,at:900}]}).highRisk,false);
+  const a={low:.2,high:.2,lowAt:0,bounces:[]};updateApproach(a,.32,10);updateApproach(a,.19,100);assert.equal(a.bounces.length,1);
+});
+test('reaction plan rejects nearby opposing level and excessive costs',()=>{
+  const input={level:{side:'LONG',reaction:3},levels:[],price:100,extreme:99.95,spread:.01};
+  assert.ok(reactionPlan(input).eligible);
+  assert.equal(reactionPlan({...input,levels:[{side:'SHORT',p:100.2}]}).eligible,false);
+  assert.equal(reactionPlan({...input,feeBps:50}).eligible,false);
+});
+test('short reaction plan mirrors long',()=>{
+  const p=reactionPlan({level:{side:'SHORT',reaction:3},levels:[],price:100,extreme:100.05,spread:.01});
+  assert.ok(p.eligible);assert.ok(p.stop>100.05);
+});
+test('extra execution stress is adverse in both directions and separate from visible book',()=>{
+  const b=normalizeBook([[99,1]],[[100,1]],0,0),f=sweep(b,'BUY',1);
+  assert.ok(Math.abs(stressFill(f,'BUY',3).avg-100.03)<1e-9);
+  assert.ok(Math.abs(stressFill(f,'SELL',3).avg-99.97)<1e-9);
+  assert.equal(stressFill(f,'BUY',3).observedAvg,100);
+});
