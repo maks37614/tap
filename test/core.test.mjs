@@ -216,3 +216,17 @@ test('storage guard rejects pending entry but allows delayed exit',()=>{
  h.onBook(normalizeBook([[101,2]],[[102,2]],1300,1300),1300);
  assert.equal(h.pos,null);assert.ok(events.some(e=>e.type==='closed'));
 });
+
+test('market eligibility expiry denies pending entry at execution while allowing position exit',()=>{
+ const events=[],h=new Hunter('binance:x',e=>events.push(e),{marketFilter:true,mode:'paper',notional:100,feeBps:6,latency:150});
+ assert.equal(h.marketAllowed(1000),false);
+ h.setEligibility({allowed:true,until:1150},1000);assert.equal(h.marketAllowed(1149),true);
+ h.pending={kind:'entry',id:'x',side:'LONG',signalPrice:100,stop:99,due:1150};
+ h.lastTrade={at:1100,exchangeAt:1100};
+ h.onBook(normalizeBook([[99.99,10]],[[100,10]],1150,1150),1150);
+ assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='market_filter'));
+ h.pos={id:'b',side:'LONG',entry:100,entryUsd:100,exitUsd:0,qty:1,remaining:1,stop:99,at:1000,peak:0};
+ h.pending={kind:'exit',due:1300,reason:'test'};
+ h.onBook(normalizeBook([[101,2]],[[102,2]],1300,1300),1300);
+ assert.equal(h.pos,null);assert.ok(events.some(e=>e.type==='closed'));
+});
