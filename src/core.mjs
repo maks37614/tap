@@ -428,8 +428,9 @@ export function standaloneCandidates(previous,t,book,walls,levels,now,recentTrad
   const side=t.p<previous.p?'LONG':'SHORT',dir=side==='LONG'?1:-1,key=side==='LONG'?'bids':'asks';
   const crossed=p=>{
     const before=dir*pct(previous.p,p),after=dir*pct(t.p,p);
+    if(before<=0||before>.4||after>0||after<-.25)return false;
     const approached=before>=.03||recentTrades.some(x=>x.at<=previous.at&&now-x.at<=1000&&dir*pct(x.p,p)>=.03&&dir*pct(x.p,p)<=.4);
-    return before>0&&before<=.4&&approached&&after<=0&&after>=-.25&&!levels.some(l=>l.side===side&&Math.abs(pct(p,l.p))<.12);
+    return approached&&!levels.some(l=>l.side===side&&Math.abs(pct(p,l.p))<.12);
   };
   const out=[];
   if(walls.samples[key].length>=10){
