@@ -1,0 +1,17 @@
+services:
+  tap:
+    build: .
+    restart: unless-stopped
+    environment:
+      EXCHANGES: ${EXCHANGES:-binance,bybit}
+      MAX_SYMBOLS: ${MAX_SYMBOLS:-12}
+      MIN_VOLUME: ${MIN_VOLUME:-10000000}
+      NOTIONAL: ${NOTIONAL:-100}
+      FEE_BPS: ${FEE_BPS:-6}
+      LATENCY_MS: ${LATENCY_MS:-150}
+      MODE: ${MODE:-observe}
+      DATA_DIR: /app/data
+    volumes:
+      - tap_data:/app/data
+volumes:
+  tap_data:

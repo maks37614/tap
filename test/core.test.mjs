@@ -1,0 +1,14 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter} from '../src/core.mjs';
+test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
+test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
+test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
+test('depth ratio uses observed book',()=>{const b=normalizeBook([[100,10],[99,1],[98,1]],[[101,1]],0,0);assert.ok(depthMetrics(b,{side:'LONG',p:100}).wallRatio>9)});
+test('feed gap does not fabricate exit',()=>{const events=[];const h=new Hunter('x',e=>events.push(e),{mode:'paper'});h.pos={id:'x'};h.reset('gap');assert.equal(h.blocked,true);assert.equal(events[0].type,'unresolved');assert.ok(!events.some(e=>e.type==='closed'))});
+test('paper entry only executes on later book and charges fees',()=>{const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',notional:100,latency:150,feeBps:6});
+h.lastTrade={at:1000,exchangeAt:1000};h.pending={kind:'entry',id:'x',side:'LONG',signalPrice:100,stop:99,due:1150};
+h.onBook(normalizeBook([[99.99,10]],[[100,10]],1100,1100),1100);assert.equal(h.pos,null);
+h.onBook(normalizeBook([[99.99,10]],[[100,10]],1150,1150),1150);assert.equal(h.pos.entry,100);
+h.pending={kind:'exit',due:1300,reason:'test'};
+h.onBook(normalizeBook([[101,10]],[[101.01,10]],1300,1300),1300);assert.equal(h.pos,null);const e=events.find(x=>x.type==='closed');assert.ok(Math.abs(e.net-(1-201*0.0006))<1e-9)});
