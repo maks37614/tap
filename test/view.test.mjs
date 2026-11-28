@@ -12,3 +12,11 @@ test('dashboard status distinguishes stale and blocked feeds and finds nearest l
  const a=symbolStatus(h,200);assert.equal(a.status,'stale');assert.equal(a.bookAge,100);assert.equal(a.nearest.p,100.2);
  h.blocked=true;assert.equal(symbolStatus(h,200).status,'quarantined');
 });
+
+test('trade charts are bounded and excluded from status snapshots',()=>{
+ const v=makeView(1),chart={bars:[{at:1000,o:1,h:1,l:1,c:1}],fills:[]};
+ v.apply({type:'closed',id:'a',net:1,position:{chart}});
+ assert.equal(v.chart('a').bars.length,1);assert.equal(v.snapshot().trades[0].hasChart,true);assert.equal(v.snapshot().trades[0].chart,undefined);
+ v.apply({type:'closed',id:'b',net:1,position:{chart}});
+ assert.equal(v.chart('a'),null);assert.equal(v.chart('b').bars.length,1);
+});
