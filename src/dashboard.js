@@ -47,7 +47,7 @@ function drawTrade(t,signal,points){
  if(!fills.length)marker(t.at,t.exit,'#b6c7e0','AVG EXIT');else{const last=fills.at(-1);marker(last.at,last.p,'#b6c7e0','EXIT')}
  ctx.fillStyle=colors.text;ctx.fillText(new Date(start).toLocaleTimeString('uk-UA'),left,h-5);ctx.fillText(new Date(end-1000).toLocaleTimeString('uk-UA'),Math.max(left,right-62),h-5);
 }
-function renderDetail(){const t=state?.view.trades.find(t=>t.id===selected);if(!t){$('detail').hidden=true;return}$('detail').hidden=false;$('detailTitle').textContent=t.key+' · '+t.side+' · '+t.scenario+' · '+money(t.net);
+function renderDetail(){const t=state?.view.trades.find(t=>t.id===selected);if(!t){$('detail').hidden=true;return}$('detail').hidden=false;$('detailTitle').textContent=t.key+' · '+t.side+' · '+t.scenario+' · Quality '+fmt(t.quality?.score,0)+' · '+money(t.net);
  const s=state.view.signals.find(s=>s.id===t.id),target=Number.isFinite(t.target)&&Number.isFinite(t.entry)?t.entry*(1+(t.side==='LONG'?1:-1)*t.target/100):null;
  const points=[['Рівень',t.levelPrice??s?.level?.p,'#eab308'],['Вхід',t.entry,'#67d9b5'],['Вихід',t.exit,'#b6c7e0'],['SL',t.stop,'#ff8585'],['TP',target,'#6cc4e6']].filter(x=>Number.isFinite(x[1]));
  drawTrade(t,s,points);
@@ -62,8 +62,9 @@ function render(){if(!state)return;const {account:a,view:v,diagnostics:d}=state;
  $('diag').textContent='CPU '+fmt(d.cpuPct)+'% · RSS '+fmt(d.rssMb)+' MB · Loop p95 '+fmt(d.eventLoopP95Ms)+' ms';
  table('symbols',state.symbols.map(s=>[s.key,element('span',s.status,s.status),price(s.price),fmt(s.bookAge,0)+' / '+fmt(s.tradeAge,0),s.nearest?s.nearest.side+' '+price(s.nearest.p)+' ('+fmt(s.nearest.distance)+'%)':'—',String(s.contacts)]),6);
  table('positions',state.positions.map(r=>[r.key,r.position.side,price(r.position.entry),price(r.position.remaining),price(r.position.stop),r.unresolved?'Невирішена':'Відкрита']),6);
- table('trades',v.trades.filter(t=>!$('filter').value||t.scenario===$('filter').value).map(t=>{const b=element('button',t.key);b.type='button';b.addEventListener('click',()=>selectTrade(t.id));return [time(t.at),b,t.scenario,price(t.entry)+' → '+price(t.exit),element('span',money(t.net),t.net>=0?'positive':'negative'),t.reason]}),6);
- table('signals',v.signals.map(s=>[time(s.at),s.key,price(s.level?.p)+' / '+(s.level?.tf??'—'),s.evidence?.scenario,fmt(s.evidence?.plan?.netRoom)+'%',(s.evidence?.regime?.acceleration?'Прискорення ':'')+(s.evidence?.regime?.exhaustion?'Виснаження ':'')+(s.evidence?.absorptionRate?.rapidAbsorptionProxy?'Швидке поглинання':'')||'—']),6);
+ table('trades',v.trades.filter(t=>!$('filter').value||t.scenario===$('filter').value).map(t=>{const b=element('button',t.key);b.type='button';b.addEventListener('click',()=>selectTrade(t.id));return [time(t.at),b,t.scenario,fmt(t.quality?.score,0),price(t.entry)+' → '+price(t.exit),element('span',money(t.net),t.net>=0?'positive':'negative'),t.reason]}),7);
+ table('signals',v.signals.map(s=>[time(s.at),s.key,price(s.level?.p)+' / '+(s.level?.tf??'—'),s.evidence?.scenario,fmt(s.evidence?.quality?.score,0),fmt(s.evidence?.plan?.netRoom)+'%',(s.evidence?.regime?.acceleration?'Прискорення ':'')+(s.evidence?.regime?.exhaustion?'Виснаження ':'')+(s.evidence?.absorptionRate?.rapidAbsorptionProxy?'Швидке поглинання':'')||'—']),7);
+ table('qualityBands',Object.entries(v.qualityBands??{}).sort(([a],[b])=>a.localeCompare(b)).map(([k,g])=>[k,g.signals,g.entries,g.closed,Number.isFinite(g.winRate)?fmt(g.winRate*100)+'%':'—',money(g.net),money(g.avgNet),g.thresholdRejected]),8);
  $('rejections').replaceChildren(...Object.entries(v.rejections).sort((a,b)=>b[1]-a[1]).map(([k,n])=>element('p',k+' — '+fmt(n,0))));
  table('events',v.events.map(e=>[time(e.at),e.type,e.key,e.reason]),4);renderDetail();
 }
