@@ -8,6 +8,8 @@ services:
       MIN_VOLUME: ${MIN_VOLUME:-10000000}
       NOTIONAL: ${NOTIONAL:-100}
       FEE_BPS: ${FEE_BPS:-6}
+      IMPACT_BPS: ${IMPACT_BPS:-3}
+      SCAN_SECONDS: ${SCAN_SECONDS:-120}
       LATENCY_MS: ${LATENCY_MS:-150}
       MODE: ${MODE:-observe}
       DATA_DIR: /app/data
