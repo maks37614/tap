@@ -32,10 +32,10 @@ const durable=new Set(['entry','exit_fill','closed','unresolved','recovery_wait'
 function emit(e){
   const line=JSON.stringify(e);
   try{appendFileSync(auditFile,line+'\n',{encoding:'utf8',flush:durable.has(e.type)})}catch(err){console.error('Audit write failed',err);process.exit(1)}
-  const wasOpen=e.type==='closed'&&prior.open.has(e.id);
-  reduceAudit(prior,e,Math.max(Date.now(),e.at??0));
+  const accepted=reduceAudit(prior,e,Math.max(Date.now(),e.at??0));
+  if(!accepted)return;
   if(e.type==='closed')observeEquity(prior.account,risk,e.at);
-  if(e.type!=='closed'||wasOpen)view.apply(e);
+  view.apply(e);
   if(e.type==='unresolved'&&e.key)blockedKeys.add(e.key);
   if(e.type==='closed'&&e.key&&![...prior.open.values()].some(p=>p.key===e.key))blockedKeys.delete(e.key);
   if(['start','feed_disconnect','error','signal','entry','closed','unresolved','recovery_resumed'].includes(e.type))console.log(line);
