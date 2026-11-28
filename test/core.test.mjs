@@ -638,3 +638,26 @@ test('wall study rejects late or future trades, interval gaps and mirrors short'
  w.trade({p:100,q:500,side:'BUY',exchangeAt:1500});w.book(b(3000,2000));
  assert.equal(w.snapshot().unknownUsd,50000);assert.equal(w.snapshot().state,'insufficient');
 });
+
+test('wall refill continuity resets at unknown intervals and retains observed transition counts',()=>{
+ const b=(q,at)=>normalizeBook([[100,q],[99.99,1]],[[100.01,10]],at,at);
+ const w=new WallStudy('LONG',100,b(3000,1000));
+ for(const at of [1100,1200]){w.trade({p:100,q:1000,side:'SELL',exchangeAt:at-50});w.book(b(3000,at))}
+ assert.equal(w.snapshot().state,'repeated_refill_proxy');assert.equal(w.snapshot().transitions.repeated_refill_proxy,1);
+ w.book(b(3000,2000));assert.equal(w.snapshot().segmentRefillCycles,0);
+ w.trade({p:100,q:1000,side:'SELL',exchangeAt:2050});w.book(b(3000,2100));
+ assert.equal(w.snapshot().state,'visible');assert.equal(w.snapshot().refillCycles,3);
+});
+test('standalone wall horizons exclude future book evidence and preserve exact-price study',()=>{
+ const events=[],w=new VisibleWalls();w.samples.bids=Array(10).fill(1000);w.thresholds.bids=200000;
+ w.sides.bids.set(100,{price:100,usd:300000,minUsd:300000,firstAt:400,lastAt:1000,updates:4});
+ const b=(q,at)=>normalizeBook([[100,q],[99.99,1]],[[100.01,10]],at,at);
+ let id=0;const study=new StandaloneStudies((type,e)=>events.push({type,...e}),()=>String(++id));
+ study.trade({p:100.1,at:1000},{p:100,q:10,side:'SELL',exchangeAt:1050},b(3000,1000),w,[],1100,true);
+ for(const at of [1200,1400,1600,1800,2000])study.book(b(3000,at),at);
+ study.book(b(100,2200),2200);
+ const c=[...study.active.values()].find(c=>c.source==='wall');
+ assert.equal(c.wallSamples[1000].currentUsd,300000);assert.equal(c.wallStudy.snapshot().currentUsd,10000);
+ study.book(b(100,11101),11101);
+ const e=events.find(e=>e.type==='standalone_outcome'&&e.source==='wall');assert.ok(e);assert.equal(e.wallSamples[3000],null);
+});
