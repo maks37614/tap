@@ -469,3 +469,28 @@ test('depth-only updates release expired trade prints but preserve inclusive win
  h.onBook(normalizeBook([[99.99,1]],[[100.01,1]],2101,2101),2101);
  assert.equal(h.trades.length,0);
 });
+
+test('near miss does not consume a level, actual trade at level does',()=>{
+ const h=new Hunter('x',()=>{},{mode:'observe'});h.setLevels([{id:'a',p:100,side:'LONG'}],0);
+ const tick=(p,t)=>{h.onBook(normalizeBook([[p-.01,10]],[[p+.01,10]],t,t),t);h.onTrade({p,q:5,side:'SELL',exchangeAt:t},t)};
+ tick(101,1000);tick(100.02,1100);assert.equal(h.contacts.size,0);assert.equal(h.used.size,0);
+ tick(100,1200);assert.equal(h.contacts.size,1);assert.equal(h.used.size,1);
+});
+test('execution beyond maximum chase rejects even if price drift from signal is modest',()=>{
+ const {h,events}=replaySweep(true);
+ h.onBook(normalizeBook([[100.18,100],[100.1,100],[99.98,100],[99.95,100]],[[100.21,100]],12650,12650),12650);
+ assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='chase_after_signal'));
+});
+test('reaction deadline also applies to delayed entry',()=>{
+ const {h,events,book}=replaySweep(true);
+ const c=[...h.contacts.values()][0];c.profile={...c.profile,maxWindowMs:449};
+ book(100.09,12650);assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='reaction_expired_after_signal'));
+});
+test('favorable flow before contact cannot confirm the later reaction',()=>{
+ const {h,events}=replaySweep(true),c=[...h.contacts.values()][0];
+ h.pending=null;c.signaled=false;c.at=12400;c.rejectionCounts={};
+ h.trades=[{at:12399,p:100,usd:3000,side:'BUY'},{at:12500,p:100.09,usd:1,side:'BUY'}];
+ h.flowCache=null;h.regimeCache=null;h.impulseCache=null;
+ h.evaluate(c,{p:100.09,q:.01,usd:1,side:'BUY',exchangeAt:12500},12500);
+ assert.equal(c.rejectionCounts.flow_not_reversed,1);assert.equal(c.signaled,false);
+});
