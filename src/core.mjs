@@ -759,6 +759,7 @@ export class Hunter{
     c.peak=Math.max(c.peak,move);c.worst=Math.min(c.worst,move);
     c.lastAt=now;c.lastPrice=t.p;c.tradeCount++;
     if(t.side===(long?'SELL':'BUY')){c.postAdverse+=t.usd;if(t.anomalous)c.largeAdverse+=t.usd;if(Math.abs(move)<=0.15){c.depthAdverse+=t.usd;c.nearAdverseUsd+=t.usd;if(c.depthPrints.length<4096)c.depthPrints.push({p:t.p,q:t.q,exchangeAt:t.exchangeAt});else c.depthAttribution.overflowUsd+=t.usd}}else {c.postFavorable+=t.usd;if(t.anomalous)c.largeFavorable+=t.usd}
+    if(c.signaled&&this.pending?.kind==='entry'&&this.pending.id===c.id&&this.pending.entryTiming?.mode==='impulse'&&move<0){c.invalidated=true;this.log('order_rejected',{id:c.id,reason:'lost_reclaim_during_impulse_delay',order:this.pending});this.pending=null}
     if(c.signaled||c.invalidated||age>c.profile.maxWindowMs||age<100||!this.marketAllowed(now)||this.config.researchAllowed?.()===false)return;
     if(!this.fresh(now)){c.rejectionCounts.stale_book=(c.rejectionCounts.stale_book??0)+1;return}
     const flow=this.flow(l,250,now),depth=depthMetrics(this.book,l),base=this.baselineMedian;
