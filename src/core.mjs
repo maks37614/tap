@@ -351,6 +351,22 @@ export function reactionProfile(bars,now,enabled=false){
     minRebound:.08*factor,maxChase:Math.min(.25,.22*factor),maxWindowMs:3000,
     maxBreak:.25,minPostAdverse:50,spreadLimit:.06};
 }
+// Experimental profile v2. Use only completed seconds before contact, never the reaction itself.
+export function contextualReactionProfile(bars,spreadSamples,now){
+  const base=reactionProfile(bars,now,false),end=Math.floor(now/1000)*1000;
+  const rows=bars.filter(b=>b.at>=end-60000&&b.at<end&&Number.isFinite(b.count)&&b.count>0&&Number.isFinite(b.h)&&Number.isFinite(b.l)&&b.l>0&&b.h>=b.l);
+  const spreads=spreadSamples.filter(s=>s.at>=end-60000&&s.at<end&&Number.isFinite(s.spread)&&s.spread>=0).map(s=>s.spread);
+  const range=median(rows.map(b=>pct(b.h,b.l))),rate=rows.reduce((n,b)=>n+b.count,0)/60,spread=median(spreads);
+  const ready=rows.length>=30&&spreads.length>=20&&range>0;
+  const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+  if(!ready)return {...base,version:'reaction_profile_v2',enabled:true,ready:false,spreadSamples:spreads.length,tradeRate:rate,fallback:true};
+  const minRebound=clamp(Math.max(.06,range*.8,spread*2.5),.06,.12);
+  return {...base,version:'reaction_profile_v2',enabled:true,ready:true,fallback:false,spreadSamples:spreads.length,medianSpreadPct:spread,medianRangePct:range,tradeRate:rate,
+    minRebound,maxChase:clamp(minRebound*2.5,.16,.25),
+    maxBreak:clamp(Math.max(range*1.6,spread*4),.12,.25),
+    maxWindowMs:Math.round(clamp(3000/Math.sqrt(Math.max(.25,rate/10)),1500,4000)),
+    spreadLimit:clamp(spread*2,.025,.06)};
+}
 // One scan for all cumulative windows, shared by both sides and all contacts.
 export function tradeFlowWindows(trades,now){
   const windows={100:{buy:0,sell:0},250:{buy:0,sell:0},500:{buy:0,sell:0},1000:{buy:0,sell:0}};
@@ -440,7 +456,7 @@ export function updateExitStudy(study,book,now){
 }
 export class Hunter{
   constructor(key,emit,config){
-    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,recovery:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null,priceSamples:[],lastPriceBucket:null,tradeSizes:[],sizeBucket:null,sizeBase:0,sizeReady:false,chartBars:[],chartSegment:0,eligibility:null,flowCache:null,impulseCache:null,regimeCache:null,baselineMedian:0,visibleWalls:new VisibleWalls(),exitStudies:new Map()});
+    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,recovery:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null,priceSamples:[],lastPriceBucket:null,tradeSizes:[],sizeBucket:null,sizeBase:0,sizeReady:false,chartBars:[],spreadSamples:[],chartSegment:0,eligibility:null,flowCache:null,impulseCache:null,regimeCache:null,baselineMedian:0,visibleWalls:new VisibleWalls(),exitStudies:new Map()});
   }
   log(type,data={}){this.emit({type,key:this.key,...data,at:this.eventAt??Date.now()})}
   setLevels(levels,now=Date.now()){
@@ -478,7 +494,7 @@ export class Hunter{
   reset(reason,now=Date.now()){
     this.eventAt=now;
     this.config.record?.({kind:'reset',key:this.key,at:now,reason});
-    this.chartSegment++;this.chartBars=[];this.visibleWalls=new VisibleWalls();
+    this.chartSegment++;this.chartBars=[];this.spreadSamples=[];this.visibleWalls=new VisibleWalls();
     for(const study of this.exitStudies.values())this.log('post_exit_aborted',{id:study.id,reason,samples:study.samples});
     this.exitStudies.clear();
     if(this.pos){if(this.pos.chart)this.pos.chart.gap=true;this.log('unresolved',{reason,position:this.pos});this.blocked=true;if(this.config.recoverPositions)this.recovery={...this.pos};this.pos=null}
@@ -496,6 +512,8 @@ export class Hunter{
     if(!book||Math.abs(now-book.exchangeAt)>2500){this.reset('invalid_or_stale_book',now);return}
     this.pruneTradeWindow(now);
     const previous=this.book;this.book=book;this.visibleWalls.update(book,now);
+    const spreadAt=Math.floor(now/1000)*1000;
+    if(this.spreadSamples.at(-1)?.at!==spreadAt){this.spreadSamples.push({at:spreadAt,spread:book.spread});if(this.spreadSamples.length>60)this.spreadSamples.shift()}
     if(this.freshBook(now))for(const [id,study] of this.exitStudies){if(updateExitStudy(study,book,now)){this.log('post_exit_outcome',{id,exitReason:study.reason,realizedPct:study.realizedPct,samples:study.samples,count:study.count,bestDeltaPct:study.bestDeltaPct,worstDeltaPct:study.worstDeltaPct});this.exitStudies.delete(id)}}
     if(this.recovery&&this.freshBook(now)){
       this.pos=this.recovery;this.recovery=null;this.blocked=false;
@@ -565,7 +583,7 @@ export class Hunter{
       this.consume(l,now);
       if(this.contacts.size>=32){this.log('level_skipped',{level:l,reason:'contact_capacity',price:t.p});continue}
       const d=depthMetrics(this.book,l);
-      const c={id:(this.config.idFactory??randomUUID)(),level:l,at:now,extreme:t.p,startDepth:d,minDepth:d.nearUsd,maxDepth:d.nearUsd,depthUpdates:0,signaled:false,peak:Math.max(0,distance),worst:Math.min(0,distance),samples:{},preFlow:this.flow(l,1000,now),approach:ap,lastAt:now,lastPrice:t.p,rejectionCounts:{},tradeCount:1,postAdverse:0,postFavorable:0,latestEvidence:null,lastDepth:d.nearUsd,lastDepthAt:now,depthAdverse:0,replenishProxy:0,replenishEvents:0,depthPrints:[],depthAttribution:{lateUsd:0,windowUsd:0,unknownUsd:0,overflowUsd:0},wallFlow:{removed:0,matched:0,unexplained:0,replenished:0,added:0,unknown:0},largeAdverse:0,largeFavorable:0,nearAdverseUsd:0,matchedRefillCycles:0,profile:reactionProfile(this.chartBars,now,this.config.adaptiveReaction===true)};
+      const c={id:(this.config.idFactory??randomUUID)(),level:l,at:now,extreme:t.p,startDepth:d,minDepth:d.nearUsd,maxDepth:d.nearUsd,depthUpdates:0,signaled:false,peak:Math.max(0,distance),worst:Math.min(0,distance),samples:{},preFlow:this.flow(l,1000,now),approach:ap,lastAt:now,lastPrice:t.p,rejectionCounts:{},tradeCount:1,postAdverse:0,postFavorable:0,latestEvidence:null,lastDepth:d.nearUsd,lastDepthAt:now,depthAdverse:0,replenishProxy:0,replenishEvents:0,depthPrints:[],depthAttribution:{lateUsd:0,windowUsd:0,unknownUsd:0,overflowUsd:0},wallFlow:{removed:0,matched:0,unexplained:0,replenished:0,added:0,unknown:0},largeAdverse:0,largeFavorable:0,nearAdverseUsd:0,matchedRefillCycles:0,profile:this.config.contextualReaction?contextualReactionProfile(this.chartBars,this.spreadSamples,now):reactionProfile(this.chartBars,now,this.config.adaptiveReaction===true)};
       this.contacts.set(c.id,c);this.log('contact',{...c,contactAt:c.at,price:t.p,spread:this.book.spread});
     }
   }
@@ -621,8 +639,8 @@ export class Hunter{
     if(rebound<adaptiveRebound||move<0||move>c.profile.maxChase)reasons.push('reaction_price');
     if(flow.favorable<Math.max(50,flow.adverse*1.2)||postFlow.favorable<Math.max(50,postFlow.adverse*1.2))reasons.push('flow_not_reversed');
     if(c.depthUpdates<1||c.startDepth.nearUsd<=0||depth.nearUsd<c.startDepth.nearUsd*0.8||depth.nearUsd<=0)reasons.push('depth_not_supported');
-    if(this.book.spread>0.06)reasons.push('spread');
-    if(c.worst<-0.25)reasons.push('breakthrough');
+    if(this.book.spread>c.profile.spreadLimit)reasons.push('spread');
+    if(c.worst<-c.profile.maxBreak)reasons.push('breakthrough');
     if(pressure.highRisk)reasons.push('compression');
     if(wallFlow.unexplained>Math.max(c.startDepth.nearUsd*0.65,wallFlow.replenished*2)&&depth.nearUsd<c.startDepth.nearUsd*0.9)reasons.push('liquidity_withdrawal_proxy');
     if(scenario==='below_level'||scenario==='deep_break')reasons.push('not_reclaimed');
@@ -656,7 +674,7 @@ export class Hunter{
         const c=this.contacts.get(o.id),l=this.levels.find(l=>l.id===o.levelId),mark=long?this.book.bids[0][0]:this.book.asks[0][0];
         const distance=l?pct(mark,l.p)*(long?1:-1):null;
         const depth=l?depthMetrics(this.book,l):null;
-        const reason=!c||c.invalidated||!l||!this.levelAllowed(l)?'level_invalidated':now-c.at>c.profile.maxWindowMs?'reaction_expired_after_signal':c.worst<-.25?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>.06?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':this.regime(o.side,now).reversal?'flow_reversed_after_signal':null;
+        const reason=!c||c.invalidated||!l||!this.levelAllowed(l)?'level_invalidated':now-c.at>c.profile.maxWindowMs?'reaction_expired_after_signal':c.worst<-c.profile.maxBreak?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>c.profile.spreadLimit?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':this.regime(o.side,now).reversal?'flow_reversed_after_signal':null;
         if(reason){this.log('order_rejected',{id:o.id,reason,order:o,executionEvidence:{distance,depth,spread:this.book.spread}});return}
       }
       const side=long?'BUY':'SELL';
