@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -114,4 +114,28 @@ test('portfolio denial at delayed execution cannot create a paper position',()=>
  h.lastTrade={at:1000,exchangeAt:1000};h.pending={kind:'entry',id:'x',side:'LONG',signalPrice:100,stop:99,due:1150};
  h.onBook(normalizeBook([[99.99,10]],[[100,10]],1150,1150),1150);
  assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='max_positions'));assert.ok(!events.some(e=>e.type==='entry'));
+});
+
+test('flow regimes compare disjoint windows and detect exhaustion plus acceleration',()=>{
+ const t=[{at:200,p:100,usd:100,side:'SELL'},{at:600,p:100,usd:100,side:'BUY'},{at:900,p:100,usd:200,side:'BUY'},{at:950,p:100.1,usd:200,side:'BUY'}];
+ const r=flowRegime(t,'LONG',1000);
+ assert.ok(r.exhaustion);assert.ok(r.acceleration);assert.equal(r.windows.reduce((s,b)=>s+b.count,0),4);
+ assert.equal(flowRegime(t,'SHORT',1000).acceleration,false);
+});
+test('persistent adverse flow requires two windows',()=>{
+ const t=[{at:600,p:100,usd:100,side:'SELL'},{at:900,p:100,usd:200,side:'SELL'},{at:950,p:99.9,usd:200,side:'SELL'}];
+ assert.ok(flowRegime(t,'LONG',1000).reversal);assert.equal(flowRegime(t.slice(1),'LONG',1000).reversal,false);
+});
+test('net mark uses executable depth, impact and both fees',()=>{
+ const book=normalizeBook([[101,1],[100,1]],[[102,2]],1000,1000);
+ const p={side:'LONG',remaining:2,entryUsd:200,exitUsd:0};
+ const x=executableMark(book,p,{feeBps:6,impactBps:3});
+ const exit=201*.9997,expected=exit-200-(exit+200)*.0006;
+ assert.ok(Math.abs(x.netUsd-expected)<1e-9);
+ assert.equal(executableMark(book,{...p,remaining:3},{feeBps:6}),null);
+});
+test('event timestamps follow replay time rather than wall clock',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'observe'});
+ h.setLevels([],100);h.reset('gap',150);
+ assert.equal(events[0].at,100);
 });
