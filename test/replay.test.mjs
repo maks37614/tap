@@ -62,3 +62,19 @@ test('quality threshold rejects paper entry without removing underlying signal',
  assert.equal(out.unmatchedEntries.length,0);
  assert.equal(out.account.realized,0);assert.equal(out.complete,true);
 });
+
+test('replay respects recorded market eligibility and expiry',()=>{
+ const events=[],r=makeReplay(e=>events.push(e));let seq=0;
+ const put=(kind,at,extra={})=>r.apply({kind,at,seq:++seq,...extra});
+ put('start',1000,{schema:1,metadata:{config:{marketFilter:true}}});
+ put('seed',1000,{key:'x'});
+ put('levels',1000,{key:'x',levels:[{id:'a',p:100,side:'LONG',reaction:3}]});
+ const tick=(p,at)=>{put('book',at,{key:'x',book:normalizeBook([[p-.01,10]],[[p+.01,10]],at,at)});put('trade',at,{key:'x',trade:{p,q:5,side:'SELL',exchangeAt:at}})};
+ tick(101,1100);tick(100,1200);
+ assert.equal(events.filter(e=>e.type==='contact').length,0);
+ put('eligibility',1300,{key:'x',eligibility:{allowed:true,until:2000}});
+ tick(101,1400);tick(100,1500);
+ assert.equal(events.filter(e=>e.type==='contact').length,1);
+ put('reset',2000,{key:'x',reason:'shutdown'});put('end',2000,{reason:'shutdown'});
+ assert.equal(r.summary().complete,true);
+});
