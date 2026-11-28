@@ -432,7 +432,7 @@ export function updateExitStudy(study,book,now){
 }
 export class Hunter{
   constructor(key,emit,config){
-    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,recovery:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null,priceSamples:[],lastPriceBucket:null,tradeSizes:[],sizeBucket:null,sizeBase:0,sizeReady:false,chartBars:[],chartSegment:0,eligibility:null,flowCache:null,impulseCache:null,baselineMedian:0,visibleWalls:new VisibleWalls(),exitStudies:new Map()});
+    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,recovery:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null,priceSamples:[],lastPriceBucket:null,tradeSizes:[],sizeBucket:null,sizeBase:0,sizeReady:false,chartBars:[],chartSegment:0,eligibility:null,flowCache:null,impulseCache:null,regimeCache:null,baselineMedian:0,visibleWalls:new VisibleWalls(),exitStudies:new Map()});
   }
   log(type,data={}){this.emit({type,key:this.key,...data,at:this.eventAt??Date.now()})}
   setLevels(levels,now=Date.now()){
@@ -475,7 +475,7 @@ export class Hunter{
     if(this.pos){if(this.pos.chart)this.pos.chart.gap=true;this.log('unresolved',{reason,position:this.pos});this.blocked=true;if(this.config.recoverPositions)this.recovery={...this.pos};this.pos=null}
     if(this.pending)this.log('order_rejected',{reason,order:this.pending});
     for(const c of this.contacts.values())this.log('contact_aborted',{reason,id:c.id,level:c.level,samples:c.samples});
-    this.book=null;this.pending=null;this.contacts.clear();this.trades=[];this.flowCache=null;this.impulseCache=null;this.baseline=[];this.baselineMedian=0;this.bucket=null;this.bucketUsd=0;this.armed.clear();this.approaches.clear();this.lastTrade=null;this.priceSamples=[];this.lastPriceBucket=null;this.tradeSizes=[];this.sizeBucket=null;this.sizeBase=0;this.sizeReady=false;
+    this.book=null;this.pending=null;this.contacts.clear();this.trades=[];this.flowCache=null;this.impulseCache=null;this.regimeCache=null;this.baseline=[];this.baselineMedian=0;this.bucket=null;this.bucketUsd=0;this.armed.clear();this.approaches.clear();this.lastTrade=null;this.priceSamples=[];this.lastPriceBucket=null;this.tradeSizes=[];this.sizeBucket=null;this.sizeBase=0;this.sizeReady=false;
   }
   onBook(book,now=Date.now()){
     this.eventAt=now;
@@ -504,13 +504,14 @@ export class Hunter{
     if(this.pending?.kind==='entry'&&this.config.researchAllowed?.()===false){this.log('order_rejected',{reason:'storage_guard',order:this.pending});this.pending=null}
     if(this.pending?.kind==='entry'&&now>this.pending.due+1000){this.log('order_rejected',{reason:'execution_timeout',order:this.pending});this.pending=null}
     if(this.pending&&now>=this.pending.due&&(this.pending.kind==='exit'?this.freshBook(now):this.fresh(now)))this.execute(now);
-    if(this.pos&&this.freshBook(now))this.config.markExposure?.(this.pos.id,executableMark(book,this.pos,this.config),now);
+    const currentMark=this.pos&&this.freshBook(now)?executableMark(book,this.pos,this.config):null;
+    if(this.pos&&this.freshBook(now))this.config.markExposure?.(this.pos.id,currentMark,now);
     if(this.pos&&!this.pending&&this.freshBook(now)){
       const p=this.pos,long=p.side==='LONG',mark=long?book.bids[0][0]:book.asks[0][0],move=pct(mark,p.entry)*(long?1:-1);
       p.peak=Math.max(p.peak,move);
-      const markNet=executableMark(book,p,this.config);
+      const markNet=currentMark;
       if(markNet){p.peakNetPct=Math.max(p.peakNetPct??-Infinity,markNet.netPct);p.worstNetPct=Math.min(p.worstNetPct??Infinity,markNet.netPct)}
-      const regime=flowRegime(this.trades,p.side,now);
+      const regime=this.regime(p.side,now);
       const adverse=regime.reversal&&markNet&&markNet.netPct>0&&p.peakNetPct-markNet.netPct>=0.06;
       const protection=profitProtection(p.peakNetPct,markNet?.netPct),impulse=this.impulse(p.side,now);
       if(p.impulseState!==impulse.state){p.impulseState=impulse.state;if(['accelerating','stalled','renewed_pressure'].includes(impulse.state)){p.impulseTransitions??={};p.impulseTransitions[impulse.state]=(p.impulseTransitions[impulse.state]??0)+1}}
@@ -528,7 +529,7 @@ export class Hunter{
     // Baseline sampled at most once every 50ms; excludes the current print.
     const sb=Math.floor(now/50);if(sb!==this.sizeBucket){this.sizeBucket=sb;this.sizeBase=median(this.tradeSizes);this.sizeReady=this.tradeSizes.length>=20;this.tradeSizes.push(t.usd);if(this.tradeSizes.length>120)this.tradeSizes.shift()}
     t.anomalyRatio=this.sizeBase>0?t.usd/this.sizeBase:0;t.anomalous=this.sizeReady&&t.anomalyRatio>=5;
-    this.trades.push(t);this.flowCache=null;this.impulseCache=null;
+    this.trades.push(t);this.flowCache=null;this.impulseCache=null;this.regimeCache=null;
     let expired=0;while(expired<this.trades.length&&now-this.trades[expired].at>1000)expired++;
     if(expired)this.trades.splice(0,expired);
     this.updateBaseline(t,now);
@@ -564,6 +565,10 @@ export class Hunter{
     if(!w)throw Error('Unsupported flow window '+ms);
     return l.side==='LONG'?{adverse:w.sell,favorable:w.buy}:{adverse:w.buy,favorable:w.sell};
   }
+  regime(side,now){
+    if(!this.regimeCache||this.regimeCache.at!==now)this.regimeCache={at:now,bySide:{}};
+    return this.regimeCache.bySide[side]??=flowRegime(this.trades,side,now);
+  }
   impulse(side,now){
     if(!this.impulseCache||this.impulseCache.at!==now)this.impulseCache={at:now,bySide:{}};
     return this.impulseCache.bySide[side]??=impulseEvidence(this.trades,side,now,this.baselineMedian);
@@ -587,7 +592,7 @@ export class Hunter{
     const absorption={replenishProxy:c.replenishProxy,replenishEvents:c.replenishEvents,adverseUsd:c.postAdverse,normalizedAdverse:base>0?c.postAdverse/base:0,depthRetention:c.startDepth.nearUsd>0?depth.nearUsd/c.startDepth.nearUsd:0};
     const scenario=reactionType(c.worst,move,rebound,c.profile.minRebound),wallFlow={...c.wallFlow};
     const adaptiveRebound=c.profile.minRebound;
-    const regime=flowRegime(this.trades,l.side,now);
+    const regime=this.regime(l.side,now);
     const replenishment={priceMatchedUsd:wallFlow.replenished,ratio:c.postAdverse>0?wallFlow.replenished/c.postAdverse:0,repeatProxy:c.replenishEvents>=2&&wallFlow.replenished>0};
     const absorptionRate=absorptionSpeed(c,base,now),impulse=this.impulse(l.side,now);
     Object.assign(evidence,{plan,pressure,absorption,absorptionRate,regime,impulse,replenishment,scenario,wallFlow,depthAttribution:{...c.depthAttribution,pendingUsd:c.depthPrints.reduce((sum,t)=>sum+t.p*t.q,0)},profile:c.profile,round:l.round??roundPriceEvidence(l.p),visibleWall:this.visibleWalls.near(l,now),approachWall:c.approach.wallEvidence,wallContinuity:wallContinuity(c.approach.wallEvidence?.persistent??c.approach.wallEvidence?.largest,this.book,l.side),largeAdverse:c.largeAdverse,largeFavorable:c.largeFavorable,tradeSizeMedian:this.sizeBase});
@@ -632,7 +637,7 @@ export class Hunter{
         const c=this.contacts.get(o.id),l=this.levels.find(l=>l.id===o.levelId),mark=long?this.book.bids[0][0]:this.book.asks[0][0];
         const distance=l?pct(mark,l.p)*(long?1:-1):null;
         const depth=l?depthMetrics(this.book,l):null;
-        const reason=!c||c.invalidated||!l?'level_invalidated':c.worst<-.25?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>.06?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':flowRegime(this.trades,o.side,now).reversal?'flow_reversed_after_signal':null;
+        const reason=!c||c.invalidated||!l?'level_invalidated':c.worst<-.25?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>.06?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':this.regime(o.side,now).reversal?'flow_reversed_after_signal':null;
         if(reason){this.log('order_rejected',{id:o.id,reason,order:o,executionEvidence:{distance,depth,spread:this.book.spread}});return}
       }
       const side=long?'BUY':'SELL';
