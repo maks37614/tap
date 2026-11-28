@@ -3,6 +3,7 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      ENTRY_TIMING: ${ENTRY_TIMING:-reaction}
       STANDALONE_RESEARCH: ${STANDALONE_RESEARCH:-0}
       CONTEXTUAL_REACTION: ${CONTEXTUAL_REACTION:-0}
       FRESH_LEVELS_ONLY: ${FRESH_LEVELS_ONLY:-0}
