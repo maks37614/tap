@@ -13,7 +13,7 @@ export function makeView(limit=200){
       const p=e.position??{},scenario=p.scenario??'unknown',g=scenarios[scenario]??={closed:0,net:0,wins:0};
       g.closed++;g.net+=e.net;g.wins+=Number(e.net>0);
       if(p.chart?.bars?.length){charts.set(e.id,{...p.chart,bars:p.chart.bars.slice(-180),fills:(p.chart.fills??[]).slice(-180)});while(charts.size>limit)charts.delete(charts.keys().next().value)}
-      push(trades,{id:e.id,key:e.key,at:e.at,entryAt:p.at,signalAt:p.signalAt,contactAt:p.contactAt,levelPrice:p.levelPrice,quality:p.quality,hasChart:charts.has(e.id),side:p.side,scenario,tf:p.levelTf,entry:p.entry,stop:p.stop,target:p.target,qty:p.qty,exit:p.qty>0?p.exitUsd/p.qty:null,net:e.net,fees:e.fees,reason:e.reason});
+      push(trades,{id:e.id,key:e.key,at:e.at,entryAt:p.at,signalAt:p.signalAt,contactAt:p.contactAt,levelPrice:p.levelPrice,quality:p.quality,entryImpulse:p.entryImpulse,impulseTransitions:p.impulseTransitions,hasChart:charts.has(e.id),side:p.side,scenario,tf:p.levelTf,entry:p.entry,stop:p.stop,target:p.target,qty:p.qty,exit:p.qty>0?p.exitUsd/p.qty:null,net:e.net,fees:e.fees,reason:e.reason});
       push(curve,{at:e.at,realized,drawdown:peak-realized},500);
     }
     if(e.type==='signal')push(signals,{id:e.id,key:e.key,at:e.at,price:e.price,level:e.level,evidence:e.evidence});
