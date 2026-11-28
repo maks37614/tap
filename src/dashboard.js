@@ -44,7 +44,7 @@ function drawTrade(t,signal,points){
  function marker(at,p,color,label){if(!Number.isFinite(at)||!Number.isFinite(p))return;const xx=x(at),yy=y(p);ctx.fillStyle=color;ctx.beginPath();ctx.arc(xx,yy,4,0,Math.PI*2);ctx.fill();if(label)ctx.fillText(label,Math.max(left,Math.min(right-42,xx+5)),Math.max(10,yy-6))}
  marker(t.entryAt,t.entry,'#67d9b5',t.side);
  for(const f of fills)marker(f.at,f.p,'#b6c7e0','');
- marker(t.at,t.exit,'#b6c7e0','EXIT');
+ if(!fills.length)marker(t.at,t.exit,'#b6c7e0','AVG EXIT');else{const last=fills.at(-1);marker(last.at,last.p,'#b6c7e0','EXIT')}
  ctx.fillStyle=colors.text;ctx.fillText(new Date(start).toLocaleTimeString('uk-UA'),left,h-5);ctx.fillText(new Date(end-1000).toLocaleTimeString('uk-UA'),Math.max(left,right-62),h-5);
 }
 function renderDetail(){const t=state?.view.trades.find(t=>t.id===selected);if(!t){$('detail').hidden=true;return}$('detail').hidden=false;$('detailTitle').textContent=t.key+' · '+t.side+' · '+t.scenario+' · '+money(t.net);
