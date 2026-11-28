@@ -9,6 +9,8 @@ services:
       NOTIONAL: ${NOTIONAL:-100}
       FEE_BPS: ${FEE_BPS:-6}
       IMPACT_BPS: ${IMPACT_BPS:-3}
+      ACTIVITY_PROBES: ${ACTIVITY_PROBES:-30}
+      MIN_AV1M: ${MIN_AV1M:-0}
       SCAN_SECONDS: ${SCAN_SECONDS:-120}
       LATENCY_MS: ${LATENCY_MS:-150}
       MODE: ${MODE:-observe}
