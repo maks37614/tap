@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -71,4 +71,40 @@ test('extra execution stress is adverse in both directions and separate from vis
   assert.ok(Math.abs(stressFill(f,'BUY',3).avg-100.03)<1e-9);
   assert.ok(Math.abs(stressFill(f,'SELL',3).avg-99.97)<1e-9);
   assert.equal(stressFill(f,'BUY',3).observedAvg,100);
+});
+
+test('depth changes distinguish observed trades from unexplained removal and unknown range',()=>{
+ const a=normalizeBook([[100,10],[99.9,10],[99.8,1]],[[101,1]],0,0);
+ const b=normalizeBook([[100,5],[99.9,10],[99.8,1]],[[101,1]],10,10);
+ const x=wallChanges(a,b,{side:'LONG',p:100},new Map([[100,3]]));
+ assert.equal(x.matched,300);assert.equal(x.unexplained,200);
+ const c=normalizeBook([[99.9,10],[99.8,1]],[[101,1]],20,20);
+ assert.equal(wallChanges(a,c,{side:'LONG',p:100}).unknown,1000);
+});
+test('sweep reclaim differs from clean bounce and deep break',()=>{
+ assert.equal(reactionType(-.1,.02,.12),'sweep_reclaim');
+ assert.equal(reactionType(0,.12,.12),'clean_bounce');
+ assert.equal(reactionType(-.3,.02,.4),'deep_break');
+ assert.equal(reactionType(-.1,-.02,.08),'below_level');
+});
+function replaySweep(reclaim){
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',notional:100,feeBps:6,impactBps:3,latency:150});
+ h.setLevels([{id:'a',p:100,side:'LONG',reaction:3}]);
+ const book=(p,t)=>h.onBook(normalizeBook([[p-.01,100],[99.98,100],[99.95,100]].filter(([x],i)=>i===0||x<p-.01),[[p+.01,100]],t,t),t);
+ const trade=(p,t,side='SELL',q=2)=>h.onTrade({p,q,side,exchangeAt:t},t);
+ for(let i=1;i<=12;i++){book(101,1000*i);trade(101,1000*i)}
+ book(100.2,12100);trade(100.2,12100);
+ book(100,12200);trade(100,12200,'SELL',5);
+ book(reclaim?99.96:99.6,12300);trade(reclaim?99.96:99.6,12300,'SELL',5);
+ book(100,12400);book(100.09,12500);trade(100.09,12500,'BUY',30);
+ return {events,h,book};
+}
+test('synthetic reclaim reaches a delayed paper entry',()=>{
+ const {events,h,book}=replaySweep(true);
+ assert.equal(events.find(e=>e.type==='signal').evidence.scenario,'sweep_reclaim');
+ assert.equal(h.pos,null);book(100.09,12649);assert.equal(h.pos,null);
+ book(100.09,12650);assert.ok(h.pos);assert.ok(h.pos.entry>100.09);
+});
+test('synthetic deep breakthrough never signals even after reclaim',()=>{
+ const {events,h}=replaySweep(false);assert.equal(h.pending,null);assert.ok(!events.some(e=>e.type==='signal'));
 });
