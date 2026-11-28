@@ -423,12 +423,13 @@ export class VisibleWalls{
   }
 }
 // Independent observation only. These candidates never enter Hunter.levels or pending orders.
-export function standaloneCandidates(previous,t,book,walls,levels,now){
+export function standaloneCandidates(previous,t,book,walls,levels,now,recentTrades=[]){
   if(!previous||!book||now-previous.at>1000||now<previous.at||!Number.isFinite(previous.p)||previous.p<=0||!Number.isFinite(t.p)||t.p<=0||previous.p===t.p)return [];
   const side=t.p<previous.p?'LONG':'SHORT',dir=side==='LONG'?1:-1,key=side==='LONG'?'bids':'asks';
   const crossed=p=>{
     const before=dir*pct(previous.p,p),after=dir*pct(t.p,p);
-    return before>=.03&&before<=.4&&after<=0&&after>=-.25&&!levels.some(l=>l.side===side&&Math.abs(pct(p,l.p))<.12);
+    const approached=before>=.03||recentTrades.some(x=>x.at<=previous.at&&now-x.at<=1000&&dir*pct(x.p,p)>=.03&&dir*pct(x.p,p)<=.4);
+    return before>0&&before<=.4&&approached&&after<=0&&after>=-.25&&!levels.some(l=>l.side===side&&Math.abs(pct(p,l.p))<.12);
   };
   const out=[];
   if(walls.samples[key].length>=10){
@@ -460,7 +461,7 @@ export class StandaloneStudies{
     }
   }
   book(book,now){this.advance(now);for(const c of this.active.values())if(c.wall)c.wallContinuity=wallContinuity(c.wall,book,c.side);}
-  trade(previous,t,book,walls,levels,now,eligible){
+  trade(previous,t,book,walls,levels,now,eligible,recentTrades=[]){
     this.advance(now);
     for(const c of this.active.values()){
       const move=pct(t.p,c.p)*(c.side==='LONG'?1:-1);
@@ -469,7 +470,7 @@ export class StandaloneStudies{
     }
     if(!eligible)return;
     this.recent=this.recent.filter(x=>now-x.at<60000);
-    for(const candidate of standaloneCandidates(previous,t,book,walls,levels,now)){
+    for(const candidate of standaloneCandidates(previous,t,book,walls,levels,now,recentTrades)){
       if(this.active.size>=8||this.recent.some(x=>x.source===candidate.source&&x.side===candidate.side&&Math.abs(pct(x.p,candidate.p))<.12))continue;
       const move=pct(t.p,candidate.p)*(candidate.side==='LONG'?1:-1);
       const c={...candidate,id:this.idFactory(),at:now,last:{at:now,movePct:move},peak:move,worst:move,tradeCount:1,firstEvent:null,samples:{},wallContinuity:candidate.wall?wallContinuity(candidate.wall,book,candidate.side):null};
@@ -632,7 +633,7 @@ export class Hunter{
     if(this.blocked)return;
     if(this.config.standaloneResearch){
       if(!this.marketAllowed(now)||this.config.researchAllowed?.()===false)this.standalone.abort('research_not_allowed',now);
-      else if(this.fresh(now))this.standalone.trade(previousTrade,t,this.book,this.visibleWalls,this.levels,now,true);
+      else if(this.fresh(now))this.standalone.trade(previousTrade,t,this.book,this.visibleWalls,this.levels,now,true,this.trades);
       else this.standalone.abort('stale_book',now);
     }
     for(const c of this.contacts.values())this.evaluate(c,t,now);
