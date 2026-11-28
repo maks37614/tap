@@ -81,10 +81,10 @@ export function createBinancePool(emit,{capacity=20,WebSocketImpl=WebSocket,now=
   function add(symbol,h){
     if(stopped||owners.has(symbol))throw Error('Duplicate or stopped feed '+symbol);
     const s=[...shards].find(x=>x.rows.size<capacity)??newShard();
-    s.rows.set(symbol,{h,depthId:null,depthAt:null,tradeAt:null,tradeId:-1});owners.set(symbol,s);
+    const record={h,depthId:null,depthAt:null,tradeAt:null,tradeId:-1};s.rows.set(symbol,record);owners.set(symbol,s);
     connect(s);
     return ()=>{
-      if(owners.get(symbol)!==s)return;
+      if(owners.get(symbol)!==s||s.rows.get(symbol)!==record)return;
       const row=s.rows.get(symbol);owners.delete(symbol);s.rows.delete(symbol);reset(row,'shutdown');
       if(!s.rows.size){const channels=[...s.channels.values()];s.channels.clear();shards.delete(s);for(const c of channels)try{c.ws.close()}catch{}}
     };
