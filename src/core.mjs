@@ -439,6 +439,7 @@ export class Hunter{
     this.eventAt=now;
     this.config.record?.({kind:'levels',key:this.key,at:now,levels});
     this.levels=levels;
+    this.usedZones=this.usedZones.filter(z=>now-z.at<86400000);
     const active=new Set(levels.map(l=>l.id));
     for(const id of this.armed)if(!active.has(id))this.armed.delete(id);
     for(const id of this.approaches.keys())if(!active.has(id))this.approaches.delete(id);
@@ -477,10 +478,15 @@ export class Hunter{
     for(const c of this.contacts.values())this.log('contact_aborted',{reason,id:c.id,level:c.level,samples:c.samples});
     this.book=null;this.pending=null;this.contacts.clear();this.trades=[];this.flowCache=null;this.impulseCache=null;this.regimeCache=null;this.baseline=[];this.baselineMedian=0;this.bucket=null;this.bucketUsd=0;this.armed.clear();this.approaches.clear();this.lastTrade=null;this.priceSamples=[];this.lastPriceBucket=null;this.tradeSizes=[];this.sizeBucket=null;this.sizeBase=0;this.sizeReady=false;
   }
+  pruneTradeWindow(now){
+    let expired=0;while(expired<this.trades.length&&now-this.trades[expired].at>1000)expired++;
+    if(expired){this.trades.splice(0,expired);this.flowCache=null;this.impulseCache=null;this.regimeCache=null}
+  }
   onBook(book,now=Date.now()){
     this.eventAt=now;
     this.config.record?.({kind:'book',key:this.key,at:now,book});
     if(!book||Math.abs(now-book.exchangeAt)>2500){this.reset('invalid_or_stale_book',now);return}
+    this.pruneTradeWindow(now);
     const previous=this.book;this.book=book;this.visibleWalls.update(book,now);
     if(this.freshBook(now))for(const [id,study] of this.exitStudies){if(updateExitStudy(study,book,now)){this.log('post_exit_outcome',{id,exitReason:study.reason,realizedPct:study.realizedPct,samples:study.samples,count:study.count,bestDeltaPct:study.bestDeltaPct,worstDeltaPct:study.worstDeltaPct});this.exitStudies.delete(id)}}
     if(this.recovery&&this.freshBook(now)){
@@ -530,8 +536,7 @@ export class Hunter{
     const sb=Math.floor(now/50);if(sb!==this.sizeBucket){this.sizeBucket=sb;this.sizeBase=median(this.tradeSizes);this.sizeReady=this.tradeSizes.length>=20;this.tradeSizes.push(t.usd);if(this.tradeSizes.length>120)this.tradeSizes.shift()}
     t.anomalyRatio=this.sizeBase>0?t.usd/this.sizeBase:0;t.anomalous=this.sizeReady&&t.anomalyRatio>=5;
     this.trades.push(t);this.flowCache=null;this.impulseCache=null;this.regimeCache=null;
-    let expired=0;while(expired<this.trades.length&&now-this.trades[expired].at>1000)expired++;
-    if(expired)this.trades.splice(0,expired);
+    this.pruneTradeWindow(now);
     this.updateBaseline(t,now);
     const pb=Math.floor(now/250);if(pb!==this.lastPriceBucket){this.lastPriceBucket=pb;this.priceSamples.push(t.p);if(this.priceSamples.length>40)this.priceSamples.shift()}
     if(this.blocked)return;
