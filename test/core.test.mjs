@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows,roundPriceEvidence,VisibleWalls,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -388,4 +388,29 @@ test('impulse evidence is captured without additional hard entry gates',()=>{
  const {h,events,book}=replaySweep(true);const signal=events.find(e=>e.type==='signal');
  assert.equal(signal.evidence.impulse.version,'impulse_v1');
  book(100.09,12650);assert.ok(h.pos);assert.equal(h.pos.entryImpulse,signal.evidence.impulse.state);
+});
+
+test('stop stress includes exit-side sweep and both fees in either direction',()=>{
+ const book=normalizeBook([[100,1],[99.5,1]],[[100.1,1],[100.6,1]],1000,1000);
+ const a=stopRiskEstimate(book,{side:'LONG',entry:100.1,qty:2,stop:99.8,feeBps:6,impactBps:3});
+ assert.ok(a.available);assert.ok(a.visibleSlipPct>.24);assert.ok(a.estimatedLossPct>a.priceRiskPct+.3);
+ const b=stopRiskEstimate(book,{side:'SHORT',entry:100,qty:2,stop:100.4,feeBps:6,impactBps:3});
+ assert.ok(b.available);assert.ok(b.stressedStop>100.4);assert.ok(b.estimatedLossPct>b.priceRiskPct+.3);
+ assert.equal(stopRiskEstimate(book,{side:'LONG',entry:100,qty:3,stop:99}).available,false);
+ assert.equal(stopRiskEstimate(book,{side:'LONG',entry:100,qty:1,stop:100}).stopAlreadyCrossed,true);
+});
+test('stop buffer scale changes only volatility component and never exceeds cap',()=>{
+ const input={level:{side:'LONG',reaction:3},levels:[],price:100,extreme:99.95,spread:.01,volatility:.2};
+ assert.ok(reactionPlan({...input,stopBufferScale:2}).stop<reactionPlan(input).stop);
+ assert.ok(reactionPlan({...input,stopBufferScale:.5}).stop>reactionPlan(input).stop);
+ assert.equal(reactionPlan({...input,volatility:10,stopBufferScale:2}).buffer,.2);
+});
+test('optional estimated loss ceiling denies entry with recorded reason, defaults remain compatible',()=>{
+ const {h,events,book}=replaySweep(true);
+ h.config.maxEstimatedStopLossPct=.01;
+ book(100.09,12650);assert.equal(h.pos,null);
+ assert.ok(events.some(e=>e.reason==='estimated_stop_risk'));
+ const other=replaySweep(true);other.book(100.09,12650);
+ assert.ok(other.h.pos.stopRisk.available);
+ assert.equal(other.h.pos.levelContext.tf,'unknown');
 });
