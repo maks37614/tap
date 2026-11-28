@@ -494,3 +494,15 @@ test('favorable flow before contact cannot confirm the later reaction',()=>{
  h.evaluate(c,{p:100.09,q:.01,usd:1,side:'BUY',exchangeAt:12500},12500);
  assert.equal(c.rejectionCounts.flow_not_reversed,1);assert.equal(c.signaled,false);
 });
+
+test('planned fixed-size entry also requires sufficient observable exit depth',()=>{
+ const {h,events}=replaySweep(true);
+ const c=[...h.contacts.values()][0];h.pending.signalDepthUsd=1;
+ h.onBook(normalizeBook([[100.08,.1],[99.98,.1]],[[100.1,100]],12650,12650),12650);
+ assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='exit_depth_unavailable'));
+});
+test('short near miss does not consume high before actual trade reaches it',()=>{
+ const h=new Hunter('x',()=>{},{mode:'observe'});h.setLevels([{id:'a',p:100,side:'SHORT'}],0);
+ const tick=(p,t)=>{h.onBook(normalizeBook([[p-.01,10]],[[p+.01,10]],t,t),t);h.onTrade({p,q:5,side:'BUY',exchangeAt:t},t)};
+ tick(99,1000);tick(99.98,1100);assert.equal(h.contacts.size,0);tick(100,1200);assert.equal(h.contacts.size,1);
+});
