@@ -453,10 +453,30 @@ export function exactPriceDepth(book,side,price){
   if(price<lo||price>hi)return null;
   return rows.find(([p])=>p===price)?.[1]??0;
 }
+// Compare adjacent disjoint groups of valid exchange-time intervals. No extrapolation
+// across gaps, no prediction of future cancellations or hidden liquidity.
+export function wallDepletionEvidence(intervals,currentUsd,initialUsd){
+  const empty={ready:false,state:'insufficient',current:null,previous:null,secondsToExhaust:null};
+  if(intervals.length<4||!Number.isFinite(currentUsd)||!(initialUsd>0))return empty;
+  const rows=intervals.slice(-8),split=Math.floor(rows.length/2);
+  const summarize=group=>{
+    const ms=group.reduce((n,x)=>n+x.ms,0),executed=group.reduce((n,x)=>n+x.executedUsd,0),refill=group.reduce((n,x)=>n+x.refillUsd,0),removed=group.reduce((n,x)=>n+x.removedUsd,0),unexplained=group.reduce((n,x)=>n+x.unexplainedUsd,0);
+    const start=group[0].oldUsd,end=group.at(-1).newUsd,netReduction=Math.max(0,start-end);
+    return {ms,executedUsd:executed,refillRatio:executed>0?refill/executed:null,netReductionUsd:netReduction,drainUsdPerSec:ms>0?netReduction*1000/ms:null,unexplainedRatio:removed>0?unexplained/removed:null};
+  };
+  const previous=summarize(rows.slice(0,split)),current=summarize(rows.slice(split));
+  if(previous.ms<150||current.ms<150||previous.executedUsd<=0||current.executedUsd<=0)return {...empty,current,previous};
+  const supported=current.unexplainedRatio!==null&&current.unexplainedRatio<=.5;
+  const draining=supported&&current.netReductionUsd>=initialUsd*.1&&current.refillRatio<.4;
+  const accelerating=draining&&current.drainUsdPerSec>=Math.max(previous.drainUsdPerSec*1.5,initialUsd*.1);
+  const weakening=draining&&previous.refillRatio>=.4;
+  const state=currentUsd<=initialUsd*.2&&draining?'low_visible_reserve':accelerating?'accelerating_drain':weakening?'refill_weakening':draining?'draining':'stable_or_refilling';
+  return {ready:true,state,current,previous,secondsToExhaust:draining&&current.drainUsdPerSec>0?currentUsd/current.drainUsdPerSec:null};
+}
 export class WallStudy{
   constructor(side,price,book){
     this.side=side;this.price=price;this.previous=book;this.initialQty=exactPriceDepth(book,side,price);
-    this.currentQty=this.initialQty;this.prints=[];this.totalAdverseUsd=0;this.matchedUsd=0;this.refillUsd=0;this.removedUsd=0;this.unexplainedUsd=0;this.lateUsd=0;this.unknownUsd=0;this.overflowUsd=0;this.refillCycles=0;this.validIntervals=0;this.unknownIntervals=0;this.lastInterval=null;this.segmentRefillCycles=0;this.segmentMatchedUsd=0;this.segmentRefillUsd=0;this.transitions=Object.create(null);this.lastState='insufficient';
+    this.currentQty=this.initialQty;this.prints=[];this.totalAdverseUsd=0;this.matchedUsd=0;this.refillUsd=0;this.removedUsd=0;this.unexplainedUsd=0;this.lateUsd=0;this.unknownUsd=0;this.overflowUsd=0;this.refillCycles=0;this.validIntervals=0;this.unknownIntervals=0;this.lastInterval=null;this.segmentRefillCycles=0;this.segmentMatchedUsd=0;this.segmentRefillUsd=0;this.transitions=Object.create(null);this.lastState='insufficient';this.drainIntervals=[];
   }
   trade(t){
     if(t.p!==this.price||t.side!==(this.side==='LONG'?'SELL':'BUY')||!Number.isFinite(t.q)||t.q<=0||!Number.isFinite(t.exchangeAt))return;
@@ -466,14 +486,16 @@ export class WallStudy{
   book(book){
     const old=exactPriceDepth(this.previous,this.side,this.price),cur=exactPriceDepth(book,this.side,this.price);
     const m=matchDepthInterval(this.prints,this.previous,book);
+    const intervalMs=book.exchangeAt-this.previous.exchangeAt;
     this.previous=book;this.currentQty=cur;this.prints=m.carry;this.lateUsd+=m.lateUsd;this.unknownUsd+=m.unknownUsd;
-    if(!m.valid||old===null||cur===null){this.unknownIntervals++;this.unknownUsd+=m.matchedWindowUsd;this.lastInterval=null;this.segmentRefillCycles=0;this.segmentMatchedUsd=0;this.segmentRefillUsd=0;this.observeState();return}
+    if(!m.valid||old===null||cur===null){this.unknownIntervals++;this.unknownUsd+=m.matchedWindowUsd;this.lastInterval=null;this.segmentRefillCycles=0;this.segmentMatchedUsd=0;this.segmentRefillUsd=0;this.drainIntervals=[];this.observeState();return}
     this.validIntervals++;
     const executed=m.traded.get(this.price)??0,removed=Math.max(0,old-cur),unexplained=Math.max(0,removed-executed);
     const refill=old>0&&cur>0?Math.max(0,Math.min(executed,cur-old+executed)):0;
     this.matchedUsd+=executed*this.price;this.removedUsd+=removed*this.price;this.unexplainedUsd+=unexplained*this.price;
     this.refillUsd+=refill*this.price;this.segmentMatchedUsd+=executed*this.price;this.segmentRefillUsd+=refill*this.price;if(refill>0){this.refillCycles++;this.segmentRefillCycles++}
     this.lastInterval={executedUsd:executed*this.price,removedUsd:removed*this.price,unexplainedUsd:unexplained*this.price,refillUsd:refill*this.price};
+    this.drainIntervals.push({...this.lastInterval,ms:intervalMs,oldUsd:old*this.price,newUsd:cur*this.price});if(this.drainIntervals.length>8)this.drainIntervals.shift();
     if(cur===0){this.segmentRefillCycles=0;this.segmentMatchedUsd=0;this.segmentRefillUsd=0}
     this.observeState();
   }
@@ -490,7 +512,7 @@ export class WallStudy{
       else if(this.segmentRefillCycles>=2&&this.segmentMatchedUsd>0&&this.segmentRefillUsd/this.segmentMatchedUsd>=.4&&remainingRatio>=.5)state='repeated_refill_proxy';
       else state='visible';
     }
-    return {version:'exact_wall_v1',state,initialUsd,currentUsd,remainingRatio,totalAdverseUsd:this.totalAdverseUsd,matchedUsd:this.matchedUsd,refillUsd:this.refillUsd,refillRatio,removedUsd:this.removedUsd,unexplainedUsd:this.unexplainedUsd,lateUsd:this.lateUsd,unknownUsd:this.unknownUsd,overflowUsd:this.overflowUsd,pendingUsd:this.prints.reduce((n,t)=>n+t.p*t.q,0),refillCycles:this.refillCycles,validIntervals:this.validIntervals,unknownIntervals:this.unknownIntervals,segmentRefillCycles:this.segmentRefillCycles,transitions:{...this.transitions},lastInterval:this.lastInterval};
+    return {version:'exact_wall_v1',state,depletion:wallDepletionEvidence(this.drainIntervals,currentUsd,initialUsd),initialUsd,currentUsd,remainingRatio,totalAdverseUsd:this.totalAdverseUsd,matchedUsd:this.matchedUsd,refillUsd:this.refillUsd,refillRatio,removedUsd:this.removedUsd,unexplainedUsd:this.unexplainedUsd,lateUsd:this.lateUsd,unknownUsd:this.unknownUsd,overflowUsd:this.overflowUsd,pendingUsd:this.prints.reduce((n,t)=>n+t.p*t.q,0),refillCycles:this.refillCycles,validIntervals:this.validIntervals,unknownIntervals:this.unknownIntervals,segmentRefillCycles:this.segmentRefillCycles,transitions:{...this.transitions},lastInterval:this.lastInterval};
   }
 }
 const standaloneHorizons=[1000,3000,5000,10000];
@@ -507,15 +529,16 @@ export class StandaloneStudies{
         }
       }
       if(c.wallStudy)for(const ms of standaloneHorizons){const end=c.at+ms;if(now>end&&!Object.hasOwn(c.wallSamples,ms)){const at=c.wallStudy.previous?.at;c.wallSamples[ms]=Number.isFinite(at)&&at>=c.at&&end-at>=0&&end-at<=500?{observedMs:at-c.at,...c.wallStudy.snapshot()}:null}}
-      if(now>c.at+10000){this.emit('standalone_outcome',{id,source:c.source,side:c.side,levelPrice:c.p,samples:c.samples,firstEvent:c.firstEvent,tradeCount:c.tradeCount,wallContinuity:c.wallContinuity,wallEvidence:c.wallStudy?.snapshot()??null,wallSamples:c.wallSamples??null,at:now});this.active.delete(id)}
+      if(now>c.at+10000){this.emit('standalone_outcome',{id,source:c.source,side:c.side,levelPrice:c.p,samples:c.samples,firstEvent:c.firstEvent,tradeCount:c.tradeCount,wallContinuity:c.wallContinuity,wallEvidence:c.wallStudy?.snapshot()??null,wallSamples:c.wallSamples??null,drainAlert:c.drainAlert??null,afterDrain:c.afterDrain??null,at:now});this.active.delete(id)}
     }
   }
-  book(book,now){this.advance(now);for(const c of this.active.values())if(c.wall){c.wallContinuity=wallContinuity(c.wall,book,c.side);c.wallStudy.book(book)}}
+  book(book,now){this.advance(now);for(const c of this.active.values())if(c.wall){c.wallContinuity=wallContinuity(c.wall,book,c.side);c.wallStudy.book(book);const x=c.wallStudy.snapshot().depletion;if(!c.drainAlert&&['accelerating_drain','refill_weakening','low_visible_reserve'].includes(x.state)){c.drainAlert={at:now,ms:now-c.at,state:x.state,movePct:c.last.movePct,secondsToExhaust:x.secondsToExhaust};this.emit('wall_drain_observed',{id:c.id,side:c.side,levelPrice:c.p,...c.drainAlert})}}}
   trade(previous,t,book,walls,levels,now,eligible,recentTrades=[]){
     this.advance(now);
     for(const c of this.active.values()){
       const move=pct(t.p,c.p)*(c.side==='LONG'?1:-1);
       c.peak=Math.max(c.peak,move);c.worst=Math.min(c.worst,move);c.last={at:now,movePct:move};c.tradeCount++;c.wallStudy?.trade(t);
+      if(c.drainAlert&&now>c.drainAlert.at&&!c.afterDrain){if(move<-.25)c.afterDrain={type:'breach',ms:now-c.drainAlert.at};else if(move>=.08&&c.drainAlert.movePct<.08)c.afterDrain={type:'reaction',ms:now-c.drainAlert.at}}
       if(!c.firstEvent){if(move<-.25)c.firstEvent={type:'breach',ms:now-c.at};else if(move>=.08)c.firstEvent={type:'reaction',ms:now-c.at}}
     }
     if(!eligible)return;
