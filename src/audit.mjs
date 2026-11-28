@@ -3,7 +3,13 @@ import {createInterface} from 'node:readline';
 import {accountState,applyAccount} from './account.mjs';
 export function reduceAudit(state,e,now){
   if(state.account)applyAccount(state.account,e);
-  if(e.type==='entry'&&e.position?.id)state.open.set(e.position.id,{key:e.key,position:e.position});
+  if(e.type==='entry'&&e.position?.id&&!state.open.has(e.position.id))state.open.set(e.position.id,{key:e.key,position:{...e.position}});
+  if(e.type==='exit_fill'&&state.open.has(e.id)){
+    const row=state.open.get(e.id),p=row.position;
+    if(e.key!==row.key||!Number.isFinite(e.fill?.qty)||!Number.isFinite(e.fill?.usd)||!Number.isFinite(e.remaining)||e.fill.qty<0||e.fill.usd<0||e.remaining<0||Math.abs(p.remaining-e.fill.qty-e.remaining)>Math.max(1e-8,p.qty*1e-8)){state.invalid++;return}
+    row.position={...p,remaining:e.remaining,exitUsd:p.exitUsd+e.fill.usd,impactUsd:(p.impactUsd??0)+(e.fill.impactUsd??0)};
+    if(e.position&&(Math.abs(row.position.exitUsd-e.position.exitUsd)>1e-6||e.position.id!==e.id))state.invalid++;
+  }
   if(e.type==='closed'&&e.id)state.open.delete(e.id);
   if((e.type==='contact'||e.type==='level_skipped')&&e.key&&e.level?.id&&Number.isFinite(e.at)&&e.at<=now&&now-e.at<86400000){
     let levels=state.consumed.get(e.key);if(!levels){levels=new Map();state.consumed.set(e.key,levels)}
