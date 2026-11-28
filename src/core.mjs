@@ -43,23 +43,25 @@ export function sessionLevels(rows,now=Date.now()){
 }
 // A finer time frame can invalidate a seemingly intact higher-time-frame level.
 // Partial history is explicitly marked; never infer zero touches from missing candles.
-export function reviewLevel(level,rows,now){
-  const step=300000,start=level.confirmed,end=Math.floor(now/step)*step;
-  if(!Number.isFinite(start)||start>end)return {coverage:'unknown',touches:0,broken:false,lastTouch:null};
+export function reviewHistory(level,rows,now,step=300000,start=level.confirmed){
+  const end=Math.floor(now/step)*step;
+  if(!Number.isFinite(start)||start>end||start%step!==0)return {coverage:'unknown',touches:0,actualTouches:0,broken:false,lastTouch:null,lastActualTouch:null};
   const c=rows.filter(x=>x.t>=start&&x.t<end),long=level.side==='LONG';
   const complete=start===end||c.length===(end-start)/step&&c.every((x,i)=>x.t===start+i*step);
-  let touches=0,inside=false,lastTouch=null,previous=null,broken=false;
+  let touches=0,actualTouches=0,inside=false,actualInside=false,lastTouch=null,lastActualTouch=null,previous=null,broken=false;
   for(const x of c){
-    if(previous!==null&&x.t!==previous+step)inside=false;
+    if(previous!==null&&x.t!==previous+step){inside=false;actualInside=false}
     previous=x.t;
     const d=pct(long?x.l:x.h,level.p)*(long?1:-1);
     if(d<-.25){broken=true;break}
-    const near=d<=.08;
+    const near=d<=.08,actual=d<=0;
     if(near&&!inside&&(lastTouch===null||x.t-lastTouch>=2*step)){touches++;lastTouch=x.t}
-    inside=near;
+    if(actual&&!actualInside&&(lastActualTouch===null||x.t-lastActualTouch>=2*step)){actualTouches++;lastActualTouch=x.t}
+    inside=near;actualInside=actual;
   }
-  return {coverage:complete?'complete':c.length?'partial':'unknown',touches,broken,lastTouch};
+  return {coverage:complete?'complete':c.length?'partial':'unknown',touches,actualTouches,broken,lastTouch,lastActualTouch};
 }
+export function reviewLevel(level,rows,now){return reviewHistory(level,rows,now)}
 // Round prices are contextual confluence, not standalone confirmed levels.
 export function roundPriceEvidence(p){
   if(!Number.isFinite(p)||p<=0)return null;
@@ -81,6 +83,8 @@ export function levelsFrom(candles,now=Date.now()){
         if(!adjacent.every(y=>long?y.l>p:y.h<p))continue;
         const reaction=long?pct(Math.max(...c.slice(i+1,i+4).map(y=>y.h)),p):-pct(Math.min(...c.slice(i+1,i+4).map(y=>y.l)),p);
         if(reaction<0.3)continue;
+        const native=reviewHistory({p,side},c,now,mins*60000,x.t+mins*60000);
+        if(native.broken)continue;
         let touches=0,lastTouch=-Infinity,inside=false,broken=false;
         for(const y of c.slice(i+4)){
           if(long?y.c<p*0.997:y.c>p*1.003){broken=true;break}
@@ -91,7 +95,8 @@ export function levelsFrom(candles,now=Date.now()){
         if(broken)continue;
         const age=(now-x.t)/(mins*60000);
         const score=Math.max(0,Math.min(100,({5:25,15:35,60:55,240:70,1440:80}[mins])+Math.min(15,reaction*4)-Math.min(20,touches*5)-Math.min(12,age/35)));
-        if(score>=40)out.push({id:tf+':'+x.t+':'+side,tf,side,p,score,touches,reaction,created:x.t,confirmed:c[i+3].t+mins*60000,lastTouch:Number.isFinite(lastTouch)?lastTouch:null});
+        // Local 5m pivots can corroborate an admitted strong level without becoming standalone entries.
+        if(score>=40||tf==='5m'&&reaction>=0.6&&native.actualTouches===0&&native.coverage==='complete')out.push({id:tf+':'+x.t+':'+side,tf,side,p,score,touches,reaction,created:x.t,confirmed:c[i+3].t+mins*60000,lastTouch:Number.isFinite(lastTouch)?lastTouch:null,nativeReview:native,confluenceOnly:score<40});
       }
     }
   }
@@ -99,17 +104,20 @@ export function levelsFrom(candles,now=Date.now()){
   const fine=closedRows(candles['5m']??[],5,now);
   const reviewed=out.flatMap(l=>{
     const review=reviewLevel(l,fine,now);
+    const native=l.nativeReview??review;
+    const actualTouches=Math.max(native.actualTouches??0,review.actualTouches??0);
+    const freshness=actualTouches>0?'retested':review.coverage==='complete'&&native.coverage==='complete'?'fresh_observed':'uncertain';
     if(review.broken)return [];
     const touches=Math.max(l.touches,review.touches);
     const score=Math.max(0,l.score-Math.min(20,Math.max(0,touches-l.touches)*5));
-    if(score<40)return [];
-    return [{...l,touches,score,historyReview:review,lastTouch:Math.max(l.lastTouch??-Infinity,review.lastTouch??-Infinity)===-Infinity?null:Math.max(l.lastTouch??-Infinity,review.lastTouch??-Infinity)}];
+    if(score<40&&!l.confluenceOnly)return [];
+    return [{...l,touches,score,actualTouches,freshness,historyReview:review,lastTouch:Math.max(l.lastTouch??-Infinity,review.lastTouch??-Infinity)===-Infinity?null:Math.max(l.lastTouch??-Infinity,review.lastTouch??-Infinity)}];
   });
   const result=[];
   for(const l of reviewed.sort((a,b)=>b.score-a.score)){
     const existing=result.find(x=>x.side===l.side&&Math.abs(pct(l.p,x.p))<0.12);
     if(existing){if(!existing.sources.some(x=>x.tf===l.tf&&x.session===l.session))existing.sources.push({tf:l.tf,session:l.session,p:l.p,id:l.id})}
-    else result.push({...l,sources:[{tf:l.tf,session:l.session,p:l.p,id:l.id}]});
+    else if(!l.confluenceOnly)result.push({...l,sources:[{tf:l.tf,session:l.session,p:l.p,id:l.id}]});
   }
   return result.map(l=>({...l,round:roundPriceEvidence(l.p),score:Math.min(100,l.score+Math.min(10,(l.sources.length-1)*3))})).sort((a,b)=>b.score-a.score);
 }
@@ -598,7 +606,7 @@ export class Hunter{
     const changes=this.priceSamples.slice(1).map((p,i)=>Math.abs(pct(p,this.priceSamples[i])));
     const plan=reactionPlan({level:l,levels:this.levels,price:t.p,extreme:c.extreme,spread:this.book.spread,feeBps:this.config.feeBps??6,impactBps:this.config.impactBps??3,volatility:median(changes),stopBufferScale:this.config.stopBufferScale??1});
     const pressure=compression(c.approach);
-    const absorption={replenishProxy:c.replenishProxy,replenishEvents:c.replenishEvents,adverseUsd:c.postAdverse,normalizedAdverse:base>0?c.postAdverse/base:0,depthRetention:c.startDepth.nearUsd>0?depth.nearUsd/c.startDepth.nearUsd:0};
+    const absorption={replenishProxy:c.replenishProxy,replenishEvents:c.replenishEvents,adverseUsd:c.nearAdverseUsd,normalizedAdverse:base>0?c.nearAdverseUsd/base:0,depthRetention:c.startDepth.nearUsd>0?depth.nearUsd/c.startDepth.nearUsd:0};
     const scenario=reactionType(c.worst,move,rebound,c.profile.minRebound),wallFlow={...c.wallFlow};
     const adaptiveRebound=c.profile.minRebound;
     const regime=this.regime(l.side,now);
@@ -625,7 +633,7 @@ export class Hunter{
     if(this.config.mode==='paper'){
       if((this.config.minQuality??0)>evidence.quality.score){this.log('order_rejected',{id:c.id,reason:'quality_threshold',quality:evidence.quality});return}
       if(this.pos||this.pending){this.log('order_rejected',{id:c.id,reason:'symbol_busy'});return}
-      this.pending={kind:'entry',id:c.id,levelId:l.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null,levelPrice:l.p,contactAt:c.at,signalAt:now,quality:evidence.quality,profile:c.profile,signalDepthUsd:depth.nearUsd,impulseState:impulse.state,levelContext:{tf:l.tf??'unknown',session:l.session??null,round:evidence.round?.near??false,confluence:(l.sources?.length??1)>1,historyCoverage:l.historyReview?.coverage??'unknown',touches:l.touches??null}};
+      this.pending={kind:'entry',id:c.id,levelId:l.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null,levelPrice:l.p,contactAt:c.at,signalAt:now,quality:evidence.quality,profile:c.profile,signalDepthUsd:depth.nearUsd,impulseState:impulse.state,levelContext:{tf:l.tf??'unknown',session:l.session??null,round:evidence.round?.near??false,confluence:(l.sources?.length??1)>1,historyCoverage:l.historyReview?.coverage??'unknown',freshness:l.freshness??'uncertain',actualTouches:l.actualTouches??null,touches:l.touches??null}};
     }
   }
   closePosition(reason,p){
