@@ -1,6 +1,7 @@
 import {normalizeBook} from './core.mjs';
 // Two routed sockets per shard, not per symbol. Existing subscriptions survive additions/removals.
 export function createBinancePool(emit,{capacity=20,WebSocketImpl=WebSocket,now=Date.now,interval=setInterval,clear=clearInterval}={}){
+  if(!Number.isInteger(capacity)||capacity<1||capacity>100)throw Error('Invalid feed shard capacity');
   const shards=new Set(),owners=new Map();let stopped=false;
   const topic=(symbol,kind)=>symbol.toLowerCase()+(kind==='depth'?'@depth20@100ms':'@aggTrade');
   function reset(row,reason,at=now()){row.depthId=null;row.depthAt=null;row.tradeAt=null;row.h.reset(reason,at)}
@@ -51,7 +52,7 @@ export function createBinancePool(emit,{capacity=20,WebSocketImpl=WebSocket,now=
             if(!Number.isSafeInteger(d.u)||!Number.isSafeInteger(d.pu)||!Number.isFinite(+d.T))return;
             if(row.depthId!==null&&d.u<=row.depthId)return;
             if(row.depthId!==null&&d.pu!==row.depthId)reset(row,'binance_depth_sequence_gap',at);
-            const book=normalizeBook(d.b??[],d.a??[],at,+d.T);
+            let book;try{book=normalizeBook(d.b??[],d.a??[],at,+d.T)}catch{book=null}
             if(!book||Math.abs(at-book.exchangeAt)>2500){reset(row,'invalid_or_stale_book',at);return}
             row.depthId=d.u;row.depthAt=at;row.h.onBook(book,at);
           }else{
@@ -60,7 +61,7 @@ export function createBinancePool(emit,{capacity=20,WebSocketImpl=WebSocket,now=
             if(!Number.isFinite(p)||p<=0||!Number.isFinite(q)||q<=0||!Number.isFinite(exchangeAt)||Math.abs(at-exchangeAt)>2500)return;
             row.tradeId=d.a;row.tradeAt=at;row.h.onTrade({p,q,side:d.m?'SELL':'BUY',exchangeAt},at);
           }
-          if([...s.channels.values()].every(x=>x.ws.readyState===1)&&s.rows.size)s.retry=1000;
+          if(s.channels.size===2&&[...s.channels.values()].every(x=>x.ws.readyState===1)&&s.rows.size)s.retry=1000;
         });
       }
     }catch(e){fail(s,'connect:'+e.message);s.retryAt=now()+s.retry}
