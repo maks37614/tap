@@ -668,7 +668,7 @@ test('depletion acceleration uses disjoint valid intervals and distinguishes une
  const e=wallDepletionEvidence(rows,190000,300000);
  assert.equal(e.ready,true);assert.equal(e.state,'accelerating_drain');assert.equal(e.current.drainUsdPerSec,500000);assert.equal(e.secondsToExhaust,.38);
  const unknown=rows.map((x,i)=>i<2?x:{...x,unexplainedUsd:x.removedUsd});
- assert.equal(wallDepletionEvidence(unknown,190000,300000).state,'stable_or_refilling');
+ assert.equal(wallDepletionEvidence(unknown,190000,300000).state,'unexplained_drain');
  assert.equal(wallDepletionEvidence(rows.slice(1),190000,300000).ready,false);
 });
 test('depletion history clears across missing depth and does not infer remaining time',()=>{
