@@ -3,6 +3,8 @@ import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {join} from 'node:path';
 const quality=qualityStats();
+const byImpulse=Object.create(null),impulseSignals=new Set();
+const impulseGroup=state=>byImpulse[['accelerating','stalled','renewed_pressure','neutral','insufficient'].includes(state)?state:'unknown']??={signals:0,entries:0,closed:0,wins:0,net:0,fees:0,transitions:{accelerating:0,stalled:0,renewed_pressure:0}};
 const orderRejections=Object.create(null),timing=Object.create(null),postExit=Object.create(null),studied=new Set();let postExitAborted=0;
 function exitStudy(e){
   if(!e.id||studied.has(e.id))return;studied.add(e.id);
@@ -23,6 +25,7 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
   counts[e.type]=(counts[e.type]??0)+1;
   if(e.type==='contact'&&e.id){const tf=e.level?.tf??'unknown';contacts.set(e.id,tf);const g=byLevel[tf]??={contacts:0,signals:0,closed:0,net:0,outcomes:0};g.contacts++}
   if(e.type==='signal'){
+    if(e.id&&!impulseSignals.has(e.id)){impulseSignals.add(e.id);impulseGroup(e.evidence?.impulse?.state).signals++}
     if(contacts.has(e.id))byLevel[contacts.get(e.id)].signals++;
     if(e.id&&!signalsById.has(e.id)){
       const scenario=e.evidence?.scenario??'unknown';signalsById.set(e.id,scenario);
@@ -37,7 +40,7 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
   if(e.type==='order_rejected'){const reason=e.reason??'unknown';orderRejections[reason]=(orderRejections[reason]??0)+1}
   if(e.type==='entry'&&e.position?.id&&!open.has(e.position.id)&&!closed.has(e.position.id)){
     duration('contactToSignalMs',e.position.signalAt-e.position.contactAt);duration('signalToEntryMs',e.position.at-e.position.signalAt);duration('contactToEntryMs',e.position.at-e.position.contactAt);
-    open.set(e.position.id,{key:e.key,position:e.position});
+    open.set(e.position.id,{key:e.key,position:e.position});impulseGroup(e.position.entryImpulse).entries++;
     const scenario=e.position.scenario??signalsById.get(e.position.id)??'unknown';
     const g=byScenario[scenario]??={signals:0,entries:0,closed:0,wins:0,losses:0,net:0,positive:0,negative:0,fees:0,netExcursionSamples:0,peakNetPctSum:0,worstNetPctSum:0};g.entries++;
   }
@@ -46,7 +49,8 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
     if(!e.id||![e.net,e.gross,e.fees].every(Number.isFinite)){bad++;continue}
     if(closed.has(e.id)){duplicates++;continue}
     if(!open.has(e.id)){bad++;continue}
-    const entry=open.get(e.id);
+    const entry=open.get(e.id),ig=impulseGroup(entry.position.entryImpulse);ig.closed++;ig.net+=e.net;ig.fees+=e.fees;ig.wins+=Number(e.net>0);
+    for(const k of Object.keys(ig.transitions)){const n=e.position?.impulseTransitions?.[k];if(Number.isSafeInteger(n)&&n>=0)ig.transitions[k]+=n}
     const scenario=e.position?.scenario??entry.position.scenario??signalsById.get(e.id)??'unknown';
     const gScenario=byScenario[scenario]??={signals:0,entries:0,closed:0,wins:0,losses:0,net:0,positive:0,negative:0,fees:0,netExcursionSamples:0,peakNetPctSum:0,worstNetPctSum:0};
     gScenario.closed++;gScenario.wins+=Number(e.net>0);gScenario.losses+=Number(e.net<0);gScenario.net+=e.net;gScenario.positive+=Math.max(0,e.net);gScenario.negative+=Math.max(0,-e.net);gScenario.fees+=e.fees;
@@ -60,4 +64,5 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
 }
 for(const g of Object.values(byScenario)){g.winRate=g.closed?g.wins/g.closed:null;g.profitFactor=g.negative?g.positive/g.negative:null;g.avgPeakNetPct=g.netExcursionSamples?g.peakNetPctSum/g.netExcursionSamples:null;g.avgWorstNetPct=g.netExcursionSamples?g.worstNetPctSum/g.netExcursionSamples:null}
 for(const g of Object.values(postExit))for(const h of Object.values(g.horizons)){h.meanDeltaPct=h.observed?h.sumDeltaPct/h.observed:null;h.betterRate=h.observed?h.better/h.observed:null;delete h.sumDeltaPct}
-console.log(JSON.stringify({counts,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
+for(const g of Object.values(byImpulse)){g.winRate=g.closed?g.wins/g.closed:null;g.avgNet=g.closed?g.net/g.closed:null}
+console.log(JSON.stringify({counts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
