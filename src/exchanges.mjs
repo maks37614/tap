@@ -22,8 +22,9 @@ export async function universe(venue,min,max){
 export async function history(venue,symbol){
   const out={};
   for(const [tf,m] of Object.entries(frames)){
-    const x=venue==='binance'?await get(venue,'/fapi/v1/klines?symbol='+symbol+'&interval='+tf+'&limit=200'):
-      (await get(venue,'/v5/market/kline?category=linear&symbol='+symbol+'&interval='+(m===1440?'D':m)+'&limit=200')).result.list;
+    const limit=tf==='5m'?600:200;
+    const x=venue==='binance'?await get(venue,'/fapi/v1/klines?symbol='+symbol+'&interval='+tf+'&limit='+limit):
+      (await get(venue,'/v5/market/kline?category=linear&symbol='+symbol+'&interval='+(m===1440?'D':m)+'&limit='+limit)).result.list;
     out[tf]=x.map(r=>({t:+r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4]}));
     await new Promise(r=>setTimeout(r,100));
   }
@@ -34,7 +35,7 @@ export function feed(venue,symbols,hunters,emit){
   const resetAll=reason=>{for(const h of hunters.values())h.reset(reason)};
   function connect(){
     if(stopped)return;
-    const g=++generation,bybit=venue==='bybit',books=new Map(),last=new Map();
+    const g=++generation,bybit=venue==='bybit',books=new Map(),last=new Map(),tradeIds=new Map();
     let opened=0;
     const fail=reason=>{
       if(g!==generation||stopped)return;
@@ -42,6 +43,11 @@ export function feed(venue,symbols,hunters,emit){
       for(const ws of sockets)ws.close();sockets=[];clearInterval(timer);
       setTimeout(connect,retry);retry=Math.min(retry*2,30000);
     };
+    function unique(symbol,id){
+      if(id===undefined||id===null)return false;
+      let ids=tradeIds.get(symbol);if(!ids){ids=new Set();tradeIds.set(symbol,ids)}
+      if(ids.has(id))return false;ids.add(id);if(ids.size>4096)ids.delete(ids.values().next().value);return true;
+    }
     const make=(url,kind)=>{
       const ws=new WebSocket(url);sockets.push(ws);
       let alive=Date.now();
@@ -60,21 +66,23 @@ export function feed(venue,symbols,hunters,emit){
             if(msg.topic?.startsWith('orderbook.')){
               const h=hunters.get(d.s);if(!h)return;
               let b=books.get(d.s);
-              if(msg.type==='snapshot'){b={b:new Map(),a:new Map(),u:0,seq:0};books.set(d.s,b)}
-              else if(!b||d.u<=b.u||d.seq<b.seq){fail('bybit_sequence_or_snapshot');return}
+              if(msg.type==='snapshot'){if(b)h.reset('bybit_new_snapshot');b={b:new Map(),a:new Map(),u:0,seq:0};books.set(d.s,b)}
+              else if(msg.type!=='delta'||!b||d.u<b.u||d.seq<b.seq){fail('bybit_sequence_or_snapshot');return}
+              else if(d.u===b.u&&d.seq===b.seq)return;
               for(const k of ['b','a'])for(const [p,q] of d[k]){if(+q===0)b[k].delete(p);else b[k].set(p,q)}
               b.u=d.u;b.seq=d.seq;
               h.onBook(normalizeBook([...b.b],[...b.a],now,+(msg.cts??msg.ts)),now);
             }else if(msg.topic?.startsWith('publicTrade.')){
-              for(const t of d){if(t.BT||t.RPI)continue;hunters.get(t.s)?.onTrade({p:+t.p,q:+t.v,side:t.S==='Buy'?'BUY':'SELL',exchangeAt:+t.T},now)}
+              for(const t of d){if(t.BT||t.RPI||!unique(t.s,t.i))continue;hunters.get(t.s)?.onTrade({p:+t.p,q:+t.v,side:t.S==='Buy'?'BUY':'SELL',exchangeAt:+t.T},now)}
             }
           }else{
             const h=hunters.get(d?.s);if(!h)return;
             if(kind==='depth'){
               const prev=last.get(d.s);
+              if(prev!==undefined&&d.u<=prev)return;
               if(prev!==undefined&&d.pu!==prev){h.reset('binance_depth_sequence_gap')}
               last.set(d.s,d.u);h.onBook(normalizeBook(d.b,d.a,now,+d.T),now);
-            }else h.onTrade({p:+d.p,q:+d.q,side:d.m?'SELL':'BUY',exchangeAt:+d.T},now);
+            }else if(unique(d.s,d.a))h.onTrade({p:+d.p,q:+(d.nq??d.q),side:d.m?'SELL':'BUY',exchangeAt:+d.T},now);
           }
         }catch(err){fail('decode:'+err.message)}
       });
