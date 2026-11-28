@@ -278,6 +278,16 @@ export function tradeFlowWindows(trades,now){
 }
 // Track visible prices only, sampling the typical per-price USD size once per second.
 // Loss of visibility is not proof that an order was cancelled.
+export function wallContinuity(wall,book,side){
+  if(!wall||!book)return {state:'unknown',remainingRatio:null};
+  const rows=side==='LONG'?book.bids:book.asks;
+  if(!rows?.length)return {state:'unknown',remainingRatio:null};
+  const lo=Math.min(rows[0][0],rows.at(-1)[0]),hi=Math.max(rows[0][0],rows.at(-1)[0]);
+  if(wall.price<lo||wall.price>hi)return {state:'outside_visible_depth',remainingRatio:null};
+  const usd=(rows.find(([p])=>p===wall.price)?.[1]??0)*wall.price;
+  const remainingRatio=wall.usd>0?usd/wall.usd:null;
+  return {state:remainingRatio===null?'unknown':remainingRatio>=.8?'retained':remainingRatio<=.2?'depleted_or_removed':'reduced',remainingRatio,usd};
+}
 export class VisibleWalls{
   constructor(){this.sides={bids:new Map(),asks:new Map()};this.samples={bids:[],asks:[]};this.bucket=null;this.lastAt=null;this.thresholds={bids:200000,asks:200000};}
   update(book,now){
@@ -459,7 +469,7 @@ export class Hunter{
     const regime=flowRegime(this.trades,l.side,now);
     const replenishment={priceMatchedUsd:wallFlow.replenished,ratio:c.postAdverse>0?wallFlow.replenished/c.postAdverse:0,repeatProxy:c.replenishEvents>=2&&wallFlow.replenished>0};
     const absorptionRate=absorptionSpeed(c,base,now);
-    Object.assign(evidence,{plan,pressure,absorption,absorptionRate,regime,replenishment,scenario,wallFlow,profile:c.profile,round:l.round??roundPriceEvidence(l.p),visibleWall:this.visibleWalls.near(l,now),approachWall:c.approach.wallEvidence,largeAdverse:c.largeAdverse,largeFavorable:c.largeFavorable,tradeSizeMedian:this.sizeBase});
+    Object.assign(evidence,{plan,pressure,absorption,absorptionRate,regime,replenishment,scenario,wallFlow,profile:c.profile,round:l.round??roundPriceEvidence(l.p),visibleWall:this.visibleWalls.near(l,now),approachWall:c.approach.wallEvidence,wallContinuity:wallContinuity(c.approach.wallEvidence?.persistent??c.approach.wallEvidence?.largest,this.book,l.side),largeAdverse:c.largeAdverse,largeFavorable:c.largeFavorable,tradeSizeMedian:this.sizeBase});
     evidence.quality=signalQuality(l,evidence,age);c.latestEvidence=evidence;
     const reasons=[];
     if(this.baseline.length<10||base<=0)reasons.push('baseline_warmup');
