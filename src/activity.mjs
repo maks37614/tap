@@ -22,3 +22,15 @@ export function rankActivity(symbols,cache,now,minAv=0){
     return {symbol,index,activity:a,score};
   }).sort((a,b)=>(b.score??-2)-(a.score??-2)||a.index-b.index);
 }
+
+export const MARKET_MIN_VOLUME=100_000_000,MARKET_MIN_AV=100_000,ACTIVITY_MAX_AGE=120_000;
+export function marketEligibility(ticker,activity,now){
+  if(!ticker||!Number.isFinite(ticker.quoteVolume)||ticker.quoteVolume<MARKET_MIN_VOLUME)return {allowed:false,reason:'volume_below_floor',until:0};
+  if(!Number.isFinite(ticker.at)||now<ticker.at||now-ticker.at>=ACTIVITY_MAX_AGE)return {allowed:false,reason:'ticker_stale',until:0};
+  if(!activity||!Number.isFinite(activity.av1m)||!Number.isFinite(activity.at)||now<activity.at||now-activity.at>=ACTIVITY_MAX_AGE)return {allowed:false,reason:'av_unknown_or_stale',until:0};
+  if(activity.av1m<MARKET_MIN_AV)return {allowed:false,reason:'av_below_floor',until:0};
+  return {allowed:true,reason:null,until:Math.min(ticker.at,activity.at)+ACTIVITY_MAX_AGE,quoteVolume:ticker.quoteVolume,av1m:activity.av1m};
+}
+export function marketCoverage(pool,eligibility,now){
+  return pool.filter(s=>{const e=eligibility.get(s);return e?.allowed&&now<e.until});
+}
