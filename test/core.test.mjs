@@ -563,3 +563,12 @@ test('contextual penetration and spread thresholds remain frozen until delayed e
  wide.h.onBook(normalizeBook([[100.08,100],[99.98,100],[99.95,100]],[[100.12,100]],12650,12650),12650);
  assert.equal(wide.h.pos,null);assert.ok(wide.events.some(e=>e.reason==='spread_after_signal'));
 });
+
+test('expired eligibility cannot revive pending entry on renewal without a market event',()=>{
+ const {h,events}=replaySweep(true);
+ h.config.marketFilter=true;h.setEligibility({allowed:true,until:12550},12501);
+ h.setEligibility({allowed:true,until:20000},12600);
+ assert.equal(h.pending,null);assert.ok([...h.contacts.values()].every(c=>c.invalidated));assert.ok(events.some(e=>e.reason==='market_filter_interrupted'));
+ h.pending={kind:'exit',due:12700};h.setEligibility({allowed:false,until:0},12601);
+ assert.equal(h.pending.kind,'exit');
+});
