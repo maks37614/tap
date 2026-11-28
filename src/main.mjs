@@ -5,15 +5,16 @@ import {universeRows,history,feed,activityHistory} from './exchanges.mjs';
 import {createBinancePool} from './binance-pool.mjs';
 import {readAuditState,reduceAudit} from './audit.mjs';
 import {probeMarketBatch,marketCoverage,MARKET_MIN_VOLUME,MARKET_MIN_AV} from './activity.mjs';
-import {entryGuard,accountSnapshot,markExposure,observeEquity} from './account.mjs';
+import {entryGuard,accountSnapshot,markExposure,observeEquity,sizingBudget} from './account.mjs';
 import {createTape} from './tape.mjs';
 import {makeView,symbolStatus} from './view.mjs';
 import {serveDashboard,diagnostics} from './dashboard.mjs';
 import {inspectDisk,diskDecision} from './storage.mjs';
 const env=process.env;
 function num(k,d,min,max){const n=Number(env[k]??d);if(!Number.isFinite(n)||n<min||n>max)throw Error('Invalid '+k);return n}
-const config={marketFilter:true,profitProtection:env.PROFIT_PROTECTION==='1',stopBufferScale:num('STOP_BUFFER_SCALE',1,.5,2),maxEstimatedStopLossPct:num('MAX_ESTIMATED_STOP_LOSS_PCT',0,0,5),adaptiveReaction:env.ADAPTIVE_REACTION==='1',minQuality:Math.floor(num('MIN_QUALITY',0,0,100)),notional:num('NOTIONAL',100,1,100000),feeBps:num('FEE_BPS',6,0,100),latency:num('LATENCY_MS',150,0,10000),impactBps:num('IMPACT_BPS',3,0,100),mode:env.MODE??'observe',recoverPositions:env.RECOVER_POSITIONS==='1'&&(env.MODE??'observe')==='paper'};
-const risk={openRiskGuard:env.OPEN_RISK_GUARD==='1',maxPortfolioStopPct:num('MAX_PORTFOLIO_STOP_PCT',0,0,100),startBalance:num('START_BALANCE',1000,1,1e9),maxPositions:Math.floor(num('MAX_POSITIONS',3,1,100)),dailyLossPct:num('DAILY_LOSS_PCT',2,0.1,100),drawdownPct:num('DRAWDOWN_PCT',5,0.1,100),feeBps:config.feeBps,impactBps:config.impactBps};
+const config={marketFilter:true,dynamicSizing:env.DYNAMIC_SIZING==='1',minNotional:num('MIN_NOTIONAL',10,1,100000),profitProtection:env.PROFIT_PROTECTION==='1',stopBufferScale:num('STOP_BUFFER_SCALE',1,.5,2),maxEstimatedStopLossPct:num('MAX_ESTIMATED_STOP_LOSS_PCT',0,0,5),adaptiveReaction:env.ADAPTIVE_REACTION==='1',minQuality:Math.floor(num('MIN_QUALITY',0,0,100)),notional:num('NOTIONAL',100,1,100000),feeBps:num('FEE_BPS',6,0,100),latency:num('LATENCY_MS',150,0,10000),impactBps:num('IMPACT_BPS',3,0,100),mode:env.MODE??'observe',recoverPositions:env.RECOVER_POSITIONS==='1'&&(env.MODE??'observe')==='paper'};
+const risk={positionRiskPct:num('POSITION_RISK_PCT',.25,.01,5),openRiskGuard:env.OPEN_RISK_GUARD==='1',maxPortfolioStopPct:num('MAX_PORTFOLIO_STOP_PCT',0,0,100),startBalance:num('START_BALANCE',1000,1,1e9),maxPositions:Math.floor(num('MAX_POSITIONS',3,1,100)),dailyLossPct:num('DAILY_LOSS_PCT',2,0.1,100),drawdownPct:num('DRAWDOWN_PCT',5,0.1,100),feeBps:config.feeBps,impactBps:config.impactBps};
+if(config.dynamicSizing&&config.minNotional>config.notional)throw Error('MIN_NOTIONAL exceeds NOTIONAL');
 if(!['observe','paper'].includes(config.mode))throw Error('MODE must be observe or paper');
 const min=MARKET_MIN_VOLUME,minAv=MARKET_MIN_AV,scanMs=60000;
 const venues=['binance'];
@@ -53,6 +54,7 @@ refreshers.push(setInterval(()=>{
 config.researchAllowed=()=>!storageLatch;
 config.record=tape?.record;
 config.entryGuard=(key,notional,now,stopRisk)=>storageLatch?'storage_guard':prior.invalid?'audit_invalid':entryGuard(prior.account,risk,key,notional,now,stopRisk);
+config.sizingBudget=now=>sizingBudget(prior.account,risk,now);
 config.markExposure=(id,mark,now)=>{markExposure(prior.account,id,mark,now);observeEquity(prior.account,risk,now)};
 const binancePool=createBinancePool(emit);
 const diag=diagnostics();
