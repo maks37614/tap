@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,reviewLevel,tradeFlowWindows} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -229,4 +229,38 @@ test('market eligibility expiry denies pending entry at execution while allowing
  h.pending={kind:'exit',due:1300,reason:'test'};
  h.onBook(normalizeBook([[101,2]],[[102,2]],1300,1300),1300);
  assert.equal(h.pos,null);assert.ok(events.some(e=>e.type==='closed'));
+});
+
+test('fine history exposes deep wick breach even when the higher timeframe closes above level',()=>{
+ const h=3600000,step=300000;
+ const hourly=[102,101,98,100,101,103,100].map((p,i)=>({t:i*h,l:p,h:p+1,c:p+.5}));
+ const fine=Array.from({length:12},(_,i)=>({t:6*h+i*step,l:i===4?97.7:99,h:101,c:100}));
+ const baseline=levelsFrom({'1h':hourly},7*h);assert.ok(baseline.some(l=>l.side==='LONG'&&l.p===98));
+ const filtered=levelsFrom({'1h':hourly,'5m':fine},7*h);assert.ok(!filtered.some(l=>l.side==='LONG'&&l.p===98));
+ const l={side:'LONG',p:98,confirmed:6*h};
+ assert.equal(reviewLevel(l,fine,7*h).broken,true);
+ assert.equal(reviewLevel(l,fine.slice(5),7*h).coverage,'partial');
+ assert.equal(reviewLevel({...l,side:'SHORT',p:100},[{t:6*h,h:100.3,l:99,c:100}],7*h).broken,true);
+});
+test('refresh cancels pending entry for a removed level but not an exit',()=>{
+ const {h,events,book}=replaySweep(true);
+ h.setLevels([],12501);
+ assert.equal(h.pending,null);assert.ok(events.some(e=>e.reason==='level_invalidated'));
+ book(100.09,12650);assert.equal(h.pos,null);
+ h.pending={kind:'exit',due:13000};h.setLevels([],12700);assert.equal(h.pending.kind,'exit');
+});
+test('shared flow windows preserve boundary inclusivity and reject future timestamps',()=>{
+ const trades=[{at:0,side:'BUY',usd:1},{at:500,side:'SELL',usd:2},{at:750,side:'BUY',usd:3},{at:900,side:'SELL',usd:4},{at:1000,side:'BUY',usd:5},{at:1001,side:'SELL',usd:999}];
+ const w=tradeFlowWindows(trades,1000);
+ assert.equal(w[100].buy,5);assert.equal(w[100].sell,4);assert.equal(w[250].buy,8);assert.equal(w[500].sell,6);assert.equal(w[1000].buy,9);
+});
+test('delayed entry keeps the original absolute target price for either direction',()=>{
+ for(const side of ['LONG','SHORT']){
+  const h=new Hunter('x',()=>{},{mode:'paper',notional:100,feeBps:6,latency:150});
+  h.lastTrade={at:1000,exchangeAt:1000};h.pending={kind:'entry',side,id:'x',signalPrice:100,stop:side==='LONG'?99:101,target:.8,due:1150};
+  h.onBook(normalizeBook([[99.9,10]],[[100.1,10]],1150,1150),1150);
+  assert.ok(h.pos);
+  const target=h.pos.entry*(1+(side==='LONG'?1:-1)*h.pos.target/100);
+  assert.ok(Math.abs(target-(side==='LONG'?100.8:99.2))<1e-9);
+ }
 });
