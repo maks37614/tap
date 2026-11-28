@@ -470,7 +470,7 @@ export function wallDepletionEvidence(intervals,currentUsd,initialUsd){
   const draining=supported&&current.netReductionUsd>=initialUsd*.1&&current.refillRatio<.4;
   const accelerating=draining&&current.drainUsdPerSec>=Math.max(previous.drainUsdPerSec*1.5,initialUsd*.1);
   const weakening=draining&&previous.refillRatio>=.4;
-  const state=currentUsd<=initialUsd*.2&&draining?'low_visible_reserve':accelerating?'accelerating_drain':weakening?'refill_weakening':draining?'draining':'stable_or_refilling';
+  const state=current.unexplainedRatio!==null&&current.unexplainedRatio>.5&&current.netReductionUsd>=initialUsd*.1?'unexplained_drain':currentUsd<=initialUsd*.2&&draining?'low_visible_reserve':accelerating?'accelerating_drain':weakening?'refill_weakening':draining?'draining':'stable_or_refilling';
   return {ready:true,state,current,previous,secondsToExhaust:draining&&current.drainUsdPerSec>0?currentUsd/current.drainUsdPerSec:null};
 }
 export class WallStudy{
@@ -529,16 +529,17 @@ export class StandaloneStudies{
         }
       }
       if(c.wallStudy)for(const ms of standaloneHorizons){const end=c.at+ms;if(now>end&&!Object.hasOwn(c.wallSamples,ms)){const at=c.wallStudy.previous?.at;c.wallSamples[ms]=Number.isFinite(at)&&at>=c.at&&end-at>=0&&end-at<=500?{observedMs:at-c.at,...c.wallStudy.snapshot()}:null}}
-      if(now>c.at+10000){this.emit('standalone_outcome',{id,source:c.source,side:c.side,levelPrice:c.p,samples:c.samples,firstEvent:c.firstEvent,tradeCount:c.tradeCount,wallContinuity:c.wallContinuity,wallEvidence:c.wallStudy?.snapshot()??null,wallSamples:c.wallSamples??null,drainAlert:c.drainAlert??null,afterDrain:c.afterDrain??null,at:now});this.active.delete(id)}
+      if(now>c.at+10000){this.emit('standalone_outcome',{id,source:c.source,side:c.side,levelPrice:c.p,samples:c.samples,firstEvent:c.firstEvent,tradeCount:c.tradeCount,wallContinuity:c.wallContinuity,wallEvidence:c.wallStudy?.snapshot()??null,wallSamples:c.wallSamples??null,drainAlert:c.drainAlert??null,afterDrain:c.afterDrain??null,refillObserved:c.refillObserved??null,afterRefillImpulse:c.afterRefillImpulse??null,at:now});this.active.delete(id)}
     }
   }
-  book(book,now){this.advance(now);for(const c of this.active.values())if(c.wall){c.wallContinuity=wallContinuity(c.wall,book,c.side);c.wallStudy.book(book);const x=c.wallStudy.snapshot().depletion;if(!c.drainAlert&&['accelerating_drain','refill_weakening','low_visible_reserve'].includes(x.state)){c.drainAlert={at:now,ms:now-c.at,state:x.state,movePct:c.last.movePct,secondsToExhaust:x.secondsToExhaust};this.emit('wall_drain_observed',{id:c.id,side:c.side,levelPrice:c.p,...c.drainAlert})}}}
-  trade(previous,t,book,walls,levels,now,eligible,recentTrades=[]){
+  book(book,now){this.advance(now);for(const c of this.active.values())if(c.wall){c.wallContinuity=wallContinuity(c.wall,book,c.side);c.wallStudy.book(book);const evidence=c.wallStudy.snapshot(),x=evidence.depletion;if(!c.refillObserved&&evidence.state==='repeated_refill_proxy')c.refillObserved={at:now,ms:now-c.at};if(!c.drainAlert&&['accelerating_drain','refill_weakening','low_visible_reserve'].includes(x.state)){c.drainAlert={at:now,ms:now-c.at,state:x.state,movePct:c.last.movePct,secondsToExhaust:x.secondsToExhaust};this.emit('wall_drain_observed',{id:c.id,side:c.side,levelPrice:c.p,...c.drainAlert})}}}
+  trade(previous,t,book,walls,levels,now,eligible,recentTrades=[],baseline=0){
     this.advance(now);
     for(const c of this.active.values()){
       const move=pct(t.p,c.p)*(c.side==='LONG'?1:-1);
       c.peak=Math.max(c.peak,move);c.worst=Math.min(c.worst,move);c.last={at:now,movePct:move};c.tradeCount++;c.wallStudy?.trade(t);
-      if(c.drainAlert&&now>c.drainAlert.at&&!c.afterDrain){if(move<-.25)c.afterDrain={type:'breach',ms:now-c.drainAlert.at};else if(move>=.08&&c.drainAlert.movePct<.08)c.afterDrain={type:'reaction',ms:now-c.drainAlert.at}}
+      if(c.drainAlert&&now>c.drainAlert.at&&!c.afterDrain){if(move<-.25&&c.drainAlert.movePct>=-.25)c.afterDrain={type:'breach',ms:now-c.drainAlert.at};else if(move>=.08&&c.drainAlert.movePct<.08)c.afterDrain={type:'reaction',ms:now-c.drainAlert.at}}
+      if(c.refillObserved&&now>c.refillObserved.at&&!c.afterRefillImpulse){const x=impulseEvidence(recentTrades.filter(p=>p.at>c.refillObserved.at),c.side,now,baseline);if(x.state==='accelerating'&&move>=.08)c.afterRefillImpulse={ms:now-c.refillObserved.at,movePct:move,state:x.state}}
       if(!c.firstEvent){if(move<-.25)c.firstEvent={type:'breach',ms:now-c.at};else if(move>=.08)c.firstEvent={type:'reaction',ms:now-c.at}}
     }
     if(!eligible)return;
@@ -707,7 +708,7 @@ export class Hunter{
     if(this.blocked)return;
     if(this.config.standaloneResearch){
       if(!this.marketAllowed(now)||this.config.researchAllowed?.()===false)this.standalone.abort('research_not_allowed',now);
-      else if(this.fresh(now))this.standalone.trade(previousTrade,t,this.book,this.visibleWalls,this.levels,now,true,this.trades);
+      else if(this.fresh(now))this.standalone.trade(previousTrade,t,this.book,this.visibleWalls,this.levels,now,true,this.trades,this.baselineMedian);
       else this.standalone.abort('stale_book',now);
     }
     for(const c of this.contacts.values())this.evaluate(c,t,now);
