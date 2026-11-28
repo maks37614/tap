@@ -15,7 +15,7 @@ export function diagnostics(){
   },5000);timer.unref();
   return {snapshot(){const m=process.memoryUsage();return {...last,rssMb:m.rss/1048576,heapMb:m.heapUsed/1048576,uptimeSec:process.uptime()}},close(){clearInterval(timer);delay.disable()}};
 }
-export function serveDashboard({host='127.0.0.1',port=8787,token='',snapshot,onError=console.error}){
+export function serveDashboard({host='127.0.0.1',port=8787,token='',snapshot,chart=()=>null,onError=console.error}){
   if(!['127.0.0.1','::1','localhost'].includes(host)&&token.length<24)throw Error('Non-loopback dashboard requires a token of at least 24 characters');
   const expected=Buffer.from('Basic '+Buffer.from('tap:'+token).toString('base64'));
   const server=createServer((req,res)=>{
@@ -33,6 +33,13 @@ export function serveDashboard({host='127.0.0.1',port=8787,token='',snapshot,onE
     const path=req.url?.split('?')[0];
     try{
       if(path==='/api/status'){res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(snapshot()));return}
+      if(path?.startsWith('/api/trade-chart/')){
+        const id=path.slice('/api/trade-chart/'.length);
+        if(!/^[A-Za-z0-9_-]{1,80}$/.test(id)){res.writeHead(400);res.end('Invalid trade ID');return}
+        const data=chart(id);
+        if(!data){res.writeHead(404);res.end('Chart unavailable');return}
+        res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));return
+      }
       const assets={'/':[page,'text/html'],'/dashboard.js':[script,'text/javascript'],'/dashboard.css':[css,'text/css']};
       if(Object.hasOwn(assets,path)){const [body,type]=assets[path];res.writeHead(200,{'Content-Type':type+'; charset=utf-8'});res.end(body);return}
       res.writeHead(404);res.end('Not found');
