@@ -65,8 +65,9 @@ export class Hunter{
     this.levels=levels;
     this.log('levels',{levels});
   }
+  freshBook(now){return this.book&&now-this.book.at<=1000&&Math.abs(now-this.book.exchangeAt)<=2500}
   fresh(now){
-    return this.book&&now-this.book.at<=1000&&Math.abs(now-this.book.exchangeAt)<=2500&&this.lastTrade&&now-this.lastTrade.at<=1500&&Math.abs(now-this.lastTrade.exchangeAt)<=2500;
+    return this.freshBook(now)&&this.lastTrade&&now-this.lastTrade.at<=1500&&Math.abs(now-this.lastTrade.exchangeAt)<=2500;
   }
   reset(reason){
     if(this.pos){this.log('unresolved',{reason,position:this.pos});this.blocked=true;this.pos=null}
@@ -78,8 +79,9 @@ export class Hunter{
     if(!book||Math.abs(now-book.exchangeAt)>2500){this.reset('invalid_or_stale_book');return}
     this.book=book;
     if(this.blocked)return;
-    if(this.pending&&now>=this.pending.due&&this.fresh(now))this.execute(now);
-    if(this.pos&&!this.pending&&this.fresh(now)){
+    if(this.pending?.kind==='entry'&&now>this.pending.due+1000){this.log('order_rejected',{reason:'execution_timeout',order:this.pending});this.pending=null}
+    if(this.pending&&now>=this.pending.due&&(this.pending.kind==='exit'?this.freshBook(now):this.fresh(now)))this.execute(now);
+    if(this.pos&&!this.pending&&this.freshBook(now)){
       const p=this.pos,long=p.side==='LONG',mark=long?book.bids[0][0]:book.asks[0][0],move=pct(mark,p.entry)*(long?1:-1);
       p.peak=Math.max(p.peak,move);
       const reason=(long?mark<=p.stop:mark>=p.stop)?'stop':move>=0.65?'target':(p.peak>=0.35&&p.peak-move>=0.18)?'reaction_fade':now-p.at>=15000?'time_stop':null;
@@ -98,6 +100,7 @@ export class Hunter{
       if(this.used.has(l.id))continue;
       const distance=pct(t.p,l.p)*(l.side==='LONG'?1:-1);
       if(distance>0.4)this.armed.add(l.id);
+      if(distance<-0.25&&this.armed.has(l.id)){this.used.add(l.id);this.log('level_skipped',{level:l,reason:'rapid_through_level',price:t.p})}
     }
     const l=this.levels.find(x=>this.armed.has(x.id)&&!this.used.has(x.id)&&pct(t.p,x.p)*(x.side==='LONG'?1:-1)<=0.03&&pct(t.p,x.p)*(x.side==='LONG'?1:-1)>=-0.25);
     if(!l)return;
