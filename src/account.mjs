@@ -12,7 +12,7 @@ export function applyAccount(a,e){
     const p=a.open.get(e.id);if(p)p.mark=null;
   }else if(e.type==='closed'){
     if(a.closed.has(e.id))return;
-    if(!a.open.has(e.id)||!Number.isFinite(e.net)||!Number.isFinite(e.at)){a.invalid++;return}
+    if(!a.open.has(e.id)||!Number.isFinite(e.net)||!Number.isFinite(e.at)||!Number.isFinite(new Date(e.at).getTime())){a.invalid++;return}
     a.open.delete(e.id);a.closed.add(e.id);a.realized+=e.net;
     a.peak=Math.max(a.peak,a.realized);a.drawdown=Math.max(a.drawdown,a.peak-a.realized);
     const day=new Date(e.at).toISOString().slice(0,10);
