@@ -16,7 +16,7 @@ export function reduceAudit(state,e,now){
     if(e.key!==row.key||![e.fill?.qty,e.fill?.usd,e.remaining,impact].every(Number.isFinite)||e.fill.qty<0||e.fill.usd<0||impact<0||e.remaining<0||(e.fill.qty===0&&e.fill.usd!==0)||Math.abs(p.remaining-e.fill.qty-e.remaining)>Math.max(1e-8,p.qty*1e-8))return invalid();
     const next={...p,remaining:e.remaining,exitUsd:p.exitUsd+e.fill.usd,impactUsd:(p.impactUsd??0)+impact};
     if(!Number.isFinite(next.exitUsd)||!Number.isFinite(next.impactUsd))return invalid();
-    if(e.position&&(!Number.isFinite(e.position.exitUsd)||Math.abs(next.exitUsd-e.position.exitUsd)>1e-6||e.position.id!==e.id||e.position.remaining!==undefined&&Math.abs(next.remaining-e.position.remaining)>Math.max(1e-8,p.qty*1e-8)))return invalid();
+    if(e.position&&(!Number.isFinite(e.position.exitUsd)||Math.abs(next.exitUsd-e.position.exitUsd)>1e-6||e.position.id!==e.id||e.position.remaining!==undefined&&(!Number.isFinite(e.position.remaining)||Math.abs(next.remaining-e.position.remaining)>Math.max(1e-8,p.qty*1e-8))))return invalid();
     if(e.position?.chart)next.chart=e.position.chart;
     row.position=next;
   }
