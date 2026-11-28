@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reduceAudit} from '../src/audit.mjs';
+import {reduceAudit,pruneConsumed} from '../src/audit.mjs';
 test('audit restores only recent consumed levels and retains unmatched entries',()=>{
   const now=200000000,state={open:new Map(),consumed:new Map(),invalid:0};
   reduceAudit(state,{type:'entry',key:'binance:A',position:{id:'x'}},now);
@@ -20,4 +20,11 @@ test('audit replays each partial exit once into remaining position state',()=>{
  assert.equal(state.open.get('a').position.exitUsd,101);
  reduceAudit(state,{type:'exit_fill',key:'x',id:'a',fill:{qty:1,usd:101,impactUsd:0.03},remaining:1},now);
  assert.equal(state.invalid,1);assert.equal(state.open.get('a').position.exitUsd,101);
+});
+
+test('periodic audit cache pruning removes expired levels without touching exposure',()=>{
+ const now=200000000,state={open:new Map([['position',{key:'x'}]]),consumed:new Map([['x',new Map([['old',{at:now-86400000}],['fresh',{at:now-86399999}]])],['y',new Map([['old',{at:now-86400001}]])]]),invalid:0};
+ assert.equal(pruneConsumed(state,now),2);
+ assert.equal(state.consumed.size,1);assert.ok(state.consumed.get('x').has('fresh'));assert.equal(state.open.size,1);
+ assert.equal(pruneConsumed(state,now+1),1);assert.equal(state.consumed.size,0);
 });
