@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -196,4 +196,23 @@ test('quality score is bounded and missing observations are not rewarded',()=>{
 test('quality threshold is optional and does not erase research signals',()=>{
  const {events,h,book}=replaySweep(true);const signal=events.find(e=>e.type==='signal');assert.ok(signal.evidence.quality.score>0);
  book(100.09,12650);assert.equal(h.pos.quality.score,signal.evidence.quality.score);
+});
+
+test('reaction profile excludes current and old bars and caps adaptive thresholds',()=>{
+ const bars=Array.from({length:30},(_,i)=>({at:i*1000,h:100.2,l:100,c:100.1}));
+ bars.push({at:30000,h:200,l:1,c:100});
+ const p=reactionProfile(bars,30001,true);
+ assert.equal(p.samples,30);assert.equal(p.factor,1.5);assert.equal(p.minRebound,.12);assert.equal(p.maxChase,.25);
+ assert.equal(reactionProfile(bars,30001,false).factor,1);
+ assert.equal(reactionProfile(bars.slice(0,5),30001,true).factor,1);
+ assert.equal(reactionType(-.03,.06,.09,p.minRebound),'below_level');
+});
+test('storage guard rejects pending entry but allows delayed exit',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',notional:100,feeBps:6,latency:150,researchAllowed:()=>false});
+ h.pending={kind:'entry',due:1150,id:'a'};h.onBook(normalizeBook([[99,2]],[[100,2]],1150,1150),1150);
+ assert.equal(h.pending,null);assert.ok(events.some(e=>e.reason==='storage_guard'));
+ h.pos={id:'b',side:'LONG',entry:100,entryUsd:100,exitUsd:0,qty:1,remaining:1,stop:99,at:1000,peak:0};
+ h.pending={kind:'exit',due:1300,reason:'test'};
+ h.onBook(normalizeBook([[101,2]],[[102,2]],1300,1300),1300);
+ assert.equal(h.pos,null);assert.ok(events.some(e=>e.type==='closed'));
 });
