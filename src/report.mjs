@@ -3,6 +3,10 @@ import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {join} from 'node:path';
 const quality=qualityStats();
+const standalone=Object.create(null),standaloneSeen=new Set();
+function standaloneGroup(source){return standalone[source==='wall'?'wall':source==='round'?'round':'unknown']??={contacts:0,completed:0,aborted:0,firstReaction:0,firstBreach:0,neither:0,horizons:{}}}
+function standaloneOutcome(e){if(!e.id||standaloneSeen.has(e.id))return;standaloneSeen.add(e.id);const g=standaloneGroup(e.source);if(e.type==='standalone_aborted'){g.aborted++;return}g.completed++;if(e.firstEvent?.type==='reaction')g.firstReaction++;else if(e.firstEvent?.type==='breach')g.firstBreach++;else g.neither++;for(const ms of [1000,3000,5000,10000]){const h=g.horizons[ms]??={observed:0,missing:0,sumMove:0,sumPeak:0,sumWorst:0};const x=e.samples?.[ms];if(!x||![x.movePct,x.peakPct,x.worstPct].every(Number.isFinite)){h.missing++;continue}h.observed++;h.sumMove+=x.movePct;h.sumPeak+=x.peakPct;h.sumWorst+=x.worstPct}}
+
 const levelCohorts=Object.create(null),levelSignals=new Set(),levelContacts=new Set();
 function levelGroups(l){
   const tf=['5m','15m','1h','4h','1d','session'].includes(l?.tf)?l.tf:'unknown';
@@ -48,6 +52,8 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
   }
   if(e.type==='contact_outcome'){completeContacts++;if(contacts.has(e.id))byLevel[contacts.get(e.id)].outcomes++;for(const [r,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n))rejections[r]=(rejections[r]??0)+n}
   if(e.type==='contact_aborted')abortedContacts++;
+  if(e.type==='standalone_contact')standaloneGroup(e.source).contacts++;
+  if(e.type==='standalone_outcome'||e.type==='standalone_aborted')standaloneOutcome(e);
   if(e.type==='post_exit_outcome')exitStudy(e);
   if(e.type==='post_exit_aborted')postExitAborted++;
   if(e.type==='order_rejected'){const reason=e.reason??'unknown';orderRejections[reason]=(orderRejections[reason]??0)+1}
@@ -82,4 +88,5 @@ for(const g of Object.values(byScenario)){g.winRate=g.closed?g.wins/g.closed:nul
 for(const g of Object.values(postExit))for(const h of Object.values(g.horizons)){h.meanDeltaPct=h.observed?h.sumDeltaPct/h.observed:null;h.betterRate=h.observed?h.better/h.observed:null;delete h.sumDeltaPct}
 for(const g of Object.values(byImpulse)){g.winRate=g.closed?g.wins/g.closed:null;g.avgNet=g.closed?g.net/g.closed:null}
 for(const g of Object.values(levelCohorts)){g.winRate=g.closed?g.wins/g.closed:null;g.avgNet=g.closed?g.net/g.closed:null;g.meanEstimatedLossPct=g.estimatedSamples?g.estimatedSum/g.estimatedSamples:null;g.meanStopLossEstimationErrorPct=g.stopCompareSamples?g.stopErrorSum/g.stopCompareSamples:null;delete g.estimatedSum;delete g.stopErrorSum}
-console.log(JSON.stringify({counts,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
+for(const g of Object.values(standalone))for(const h of Object.values(g.horizons)){h.meanMovePct=h.observed?h.sumMove/h.observed:null;h.meanPeakPct=h.observed?h.sumPeak/h.observed:null;h.meanWorstPct=h.observed?h.sumWorst/h.observed:null;delete h.sumMove;delete h.sumPeak;delete h.sumWorst}
+console.log(JSON.stringify({counts,standalone,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
