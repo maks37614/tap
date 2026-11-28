@@ -751,3 +751,14 @@ test('optional opposing guard rechecks actual book after delayed entry; default 
   else {assert.ok(h.pos);assert.equal(h.pos.opposingDepth.state,'observed_obstacle')}
  }
 });
+
+test('opposing guard denies a qualified signal with a persistent visible obstacle',()=>{
+ const {h,events}=replaySweep(true),c=[...h.contacts.values()][0];
+ h.pending=null;c.signaled=false;c.firstQualified=null;h.config.opposingWallGuard=true;
+ h.visibleWalls.samples.asks=Array(10).fill(1000);
+ h.visibleWalls.sides.asks.set(100.1,{price:100.1,usd:400400,minUsd:400400,firstAt:12000,lastAt:12500,updates:4});
+ h.onBook(normalizeBook([[100.08,100],[99.98,100],[99.95,100]],[[100.1,4000],[100.8,100]],12501,12501),12501);
+ h.onTrade({p:100.09,q:30,side:'BUY',exchangeAt:12502},12502);
+ assert.equal(c.rejectionCounts.opposing_wall,1);assert.equal(c.signaled,false);assert.equal(h.pending,null);
+ assert.equal(events.filter(e=>e.type==='signal').length,1);
+});
