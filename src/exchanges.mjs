@@ -19,6 +19,11 @@ export async function universe(venue,min,max){
   }
   return rows.filter(x=>x[1]>=min).sort((a,b)=>b[1]-a[1]).slice(0,max).map(x=>x[0]);
 }
+export async function activityHistory(venue,symbol){
+  const rows=venue==='binance'?await get(venue,'/fapi/v1/klines?symbol='+symbol+'&interval=1m&limit=8'):
+    (await get(venue,'/v5/market/kline?category=linear&symbol='+symbol+'&interval=1&limit=8')).result.list;
+  return rows.map(r=>({t:Number(r[0]),usd:Number(r[venue==='binance'?7:6])}));
+}
 export async function history(venue,symbol){
   const out={};
   for(const [tf,m] of Object.entries(frames)){
@@ -31,7 +36,7 @@ export async function history(venue,symbol){
   return out;
 }
 export function feed(venue,symbols,hunters,emit){
-  let sockets=[],timer,stopped=false,generation=0,retry=1000;
+  let sockets=[],timer,retryTimer,stopped=false,generation=0,retry=1000;
   const resetAll=reason=>{for(const h of hunters.values())h.reset(reason)};
   function connect(){
     if(stopped)return;
@@ -39,9 +44,9 @@ export function feed(venue,symbols,hunters,emit){
     let opened=0;
     const fail=reason=>{
       if(g!==generation||stopped)return;
-      generation++;resetAll(reason);emit({type:'feed_disconnect',venue,reason,at:Date.now()});
+      generation++;resetAll(reason);emit({type:'feed_disconnect',venue,symbols,reason,at:Date.now()});
       for(const ws of sockets)ws.close();sockets=[];clearInterval(timer);
-      setTimeout(connect,retry);retry=Math.min(retry*2,30000);
+      retryTimer=setTimeout(connect,retry);retry=Math.min(retry*2,30000);
     };
     function unique(symbol,id){
       if(id===undefined||id===null)return false;
@@ -93,5 +98,5 @@ export function feed(venue,symbols,hunters,emit){
       make('wss://fstream.binance.com/market/stream?streams='+symbols.map(s=>s.toLowerCase()+'@aggTrade').join('/'),'trade')];
     timer=setInterval(()=>{if(g!==generation)return;checks.forEach(f=>f());const now=Date.now();for(const h of hunters.values())if(h.book&&now-h.book.at>2500)h.reset('symbol_depth_timeout')},5000);
   }
-  connect();return ()=>{stopped=true;generation++;clearInterval(timer);resetAll('shutdown');for(const ws of sockets)ws.close()};
+  connect();return ()=>{stopped=true;generation++;clearInterval(timer);clearTimeout(retryTimer);resetAll('shutdown');for(const ws of sockets)ws.close()};
 }
