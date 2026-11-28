@@ -87,8 +87,8 @@ test('sweep reclaim differs from clean bounce and deep break',()=>{
  assert.equal(reactionType(-.3,.02,.4),'deep_break');
  assert.equal(reactionType(-.1,-.02,.08),'below_level');
 });
-function replaySweep(reclaim){
- const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',notional:100,feeBps:6,impactBps:3,latency:150});
+function replaySweep(reclaim,extra={}){
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',notional:100,feeBps:6,impactBps:3,latency:150,...extra});
  h.setLevels([{id:'a',p:100,side:'LONG',reaction:3}]);
  const book=(p,t)=>h.onBook(normalizeBook([[p-.01,100],[99.98,100],[99.95,100]].filter(([x],i)=>i===0||x<p-.01),[[p+.01,100]],t,t),t);
  const trade=(p,t,side='SELL',q=2)=>h.onTrade({p,q,side,exchangeAt:t},t);
@@ -679,4 +679,28 @@ test('depletion history clears across missing depth and does not infer remaining
  }
  assert.equal(w.snapshot().depletion.state,'accelerating_drain');
  w.book(b(1900,2100));assert.equal(w.snapshot().depletion.ready,false);assert.equal(w.snapshot().depletion.secondsToExhaust,null);
+});
+
+test('impulse timing waits for new acceleration after fully qualified reaction',()=>{
+ const {h,events,book}=replaySweep(true,{entryTiming:'impulse'});
+ const c=[...h.contacts.values()][0];
+ assert.equal(c.firstQualified.at,12500);assert.equal(h.pending,null);
+ assert.ok(events.some(e=>e.type==='entry_wait'));assert.ok(!events.some(e=>e.type==='signal'));
+ const tick=(p,at,q)=>{book(p,at);h.onTrade({p,q,side:'BUY',exchangeAt:at},at)};
+ tick(100.09,12550,2);tick(100.10,12600,2);
+ tick(100.11,12800,20);tick(100.145,12850,20);
+ const signal=events.find(e=>e.type==='signal');
+ assert.ok(signal);assert.equal(signal.evidence.entryTiming.mode,'impulse');assert.equal(signal.evidence.entryTiming.firstQualifiedAt,12500);assert.ok(signal.evidence.entryTiming.waitMs>0);
+ assert.equal(h.pos,null);book(100.145,13000);assert.ok(h.pos);assert.equal(h.pos.entryTiming.mode,'impulse');
+});
+test('lost reclaim while waiting permanently cancels experimental impulse entry',()=>{
+ const {h,events,book}=replaySweep(true,{entryTiming:'impulse'});const c=[...h.contacts.values()][0];
+ book(99.99,12550);h.onTrade({p:99.99,q:20,side:'SELL',exchangeAt:12550},12550);
+ assert.equal(c.invalidated,true);assert.ok(events.some(e=>e.type==='entry_wait_aborted'));
+ book(100.1,12900);h.onTrade({p:100.1,q:100,side:'BUY',exchangeAt:12900},12900);
+ assert.equal(h.pending,null);assert.ok(!events.some(e=>e.type==='signal'));
+});
+test('baseline timing records first qualifying reaction without extra wait',()=>{
+ const {events}=replaySweep(true);const s=events.find(e=>e.type==='signal');
+ assert.equal(s.evidence.entryTiming.mode,'reaction');assert.equal(s.evidence.entryTiming.waitMs,0);
 });
