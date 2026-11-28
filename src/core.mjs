@@ -186,6 +186,33 @@ export function depthMetrics(book,level){
   const wallPrice=nearby.reduce((best,[p,q])=>!best||p*q>best[0]*best[1]?[p,q]:best,null)?.[0]??null;
   return {nearUsd,wall,wallPrice,typicalUsd:typical,wallRatio:typical?wall/typical:0};
 }
+// Compare equal price-distance bands, never all levels of unequal visible depth.
+export function opposingDepthEvidence(book,side,price,plan,walls,now,favorableUsd=0){
+  if(!book||!['LONG','SHORT'].includes(side)||!Number.isFinite(price)||price<=0||!Number.isFinite(plan?.target)||!Number.isFinite(plan?.cost)||!Number.isFinite(plan?.risk)||plan.target<=0)return null;
+  const long=side==='LONG',dir=long?1:-1,key=long?'asks':'bids',rows=book[key],mid=book.mid;
+  const lower=mid*.999,upper=mid*1.001;
+  const bidUsd=book.bids.reduce((n,[p,q])=>n+(p>=lower?p*q:0),0);
+  const askUsd=book.asks.reduce((n,[p,q])=>n+(p<=upper?p*q:0),0);
+  const bandComplete=book.bids.at(-1)[0]<=lower&&book.asks.at(-1)[0]>=upper;
+  const supportUsd=long?bidUsd:askUsd,opposingUsd=long?askUsd:bidUsd;
+  const requiredPct=plan.cost+Math.max(.12,plan.risk+plan.cost);
+  const targetPrice=price*(1+dir*plan.target/100),requiredPrice=price*(1+dir*requiredPct/100);
+  const reached=p=>dir*(rows.at(-1)[0]-p)>=0;
+  const corridor=rows.filter(([p])=>dir*(p-targetPrice)<=0);
+  const required=rows.filter(([p])=>dir*(p-requiredPrice)<=0);
+  const threshold=walls?.thresholds[key]??null,baselineReady=(walls?.samples[key]?.length??0)>=10;
+  const minObstacleUsd=Math.max(threshold??Infinity,2*Math.max(50,favorableUsd));
+  const persistent=([p,q])=>{
+    const w=walls?.sides[key]?.get(p);
+    return baselineReady&&w&&p*q>=minObstacleUsd&&w.minUsd>=threshold&&w.updates>=3&&w.lastAt-w.firstAt>=500&&now>=w.lastAt&&now-w.lastAt<=500;
+  };
+  const obstacles=required.filter(persistent).map(([p,q])=>({price:p,usd:p*q,distancePct:dir*pct(p,price)}));
+  const nearest=obstacles[0]??null,coverage=reached(requiredPrice)?'complete':'partial';
+  return {version:'opposing_depth_v1',state:nearest?'observed_obstacle':coverage==='partial'||!baselineReady?'unknown':'no_observed_obstacle',
+    bandPct:.1,bandComplete,bidUsd,askUsd,imbalance:bandComplete&&supportUsd+opposingUsd>0?(supportUsd-opposingUsd)/(supportUsd+opposingUsd):null,
+    targetPrice,requiredPrice,requiredPct,targetCoverage:reached(targetPrice)?'complete':'partial',requiredCoverage:coverage,
+    targetVisibleUsd:corridor.reduce((n,[p,q])=>n+p*q,0),requiredVisibleUsd:required.reduce((n,[p,q])=>n+p*q,0),baselineReady,threshold,minObstacleUsd:Number.isFinite(minObstacleUsd)?minObstacleUsd:null,nearestObstacle:nearest,obstacleCount:obstacles.length};
+}
 // Approach excursions are recorded only from received trades, never from a future candle.
 export function updateApproach(a,d,now){
   if(d>a.high)a.high=d;
@@ -802,6 +829,8 @@ export class Hunter{
     if(regime.reversal)reasons.push('persistent_adverse_flow');
     if(!plan.eligible)reasons.push('insufficient_net_room');
     if(reasons.length){for(const r of reasons)c.rejectionCounts[r]=(c.rejectionCounts[r]??0)+1;return}
+    evidence.opposingDepth=opposingDepthEvidence(this.book,l.side,t.p,plan,this.visibleWalls,now,postFlow.favorable);
+    if(this.config.opposingWallGuard&&evidence.opposingDepth?.state==='observed_obstacle'){c.rejectionCounts.opposing_wall=(c.rejectionCounts.opposing_wall??0)+1;return}
     if(!c.firstQualified){
       c.firstQualified={at:now,price:t.p,move,quality:evidence.quality.score};
       if(this.config.entryTiming==='impulse')this.log('entry_wait',{id:c.id,level:l,firstQualified:c.firstQualified});
@@ -813,7 +842,7 @@ export class Hunter{
     if(this.config.mode==='paper'){
       if((this.config.minQuality??0)>evidence.quality.score){this.log('order_rejected',{id:c.id,reason:'quality_threshold',quality:evidence.quality});return}
       if(this.pos||this.pending){this.log('order_rejected',{id:c.id,reason:'symbol_busy'});return}
-      this.pending={kind:'entry',id:c.id,levelId:l.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null,levelPrice:l.p,contactAt:c.at,signalAt:now,quality:evidence.quality,profile:c.profile,signalDepthUsd:depth.nearUsd,entryTiming:evidence.entryTiming,impulseState:impulse.state,levelContext:{tf:l.tf??'unknown',session:l.session??null,round:evidence.round?.near??false,confluence:(l.sources?.length??1)>1,historyCoverage:l.historyReview?.coverage??'unknown',freshness:l.freshness??'uncertain',actualTouches:l.actualTouches??null,touches:l.touches??null}};
+      this.pending={kind:'entry',id:c.id,levelId:l.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null,levelPrice:l.p,contactAt:c.at,signalAt:now,quality:evidence.quality,profile:c.profile,signalDepthUsd:depth.nearUsd,entryTiming:evidence.entryTiming,opposingDepth:evidence.opposingDepth,impulseState:impulse.state,levelContext:{tf:l.tf??'unknown',session:l.session??null,round:evidence.round?.near??false,confluence:(l.sources?.length??1)>1,historyCoverage:l.historyReview?.coverage??'unknown',freshness:l.freshness??'uncertain',actualTouches:l.actualTouches??null,touches:l.touches??null}};
     }
   }
   closePosition(reason,p){
@@ -855,6 +884,8 @@ export class Hunter{
       const dir=long?1:-1,targetPrice=o.target===undefined?undefined:o.signalPrice*(1+dir*o.target/100),target=targetPrice===undefined?undefined:dir*pct(targetPrice,fill.avg);
       const cost=2*((this.config.feeBps??6)+(this.config.impactBps??0))/100+this.book.spread,risk=Math.abs(pct(o.stop,fill.avg));
       if(o.plan&&(risk>0.35||target-cost<0.12||target-cost<risk+cost)){this.log('order_rejected',{reason:'net_room_after_delay',order:o,fill});return}
+      const opposingDepth=o.plan?opposingDepthEvidence(this.book,o.side,fill.avg,{target,cost,risk},this.visibleWalls,now,this.flow({side:o.side},250,now).favorable):null;
+      if(this.config.opposingWallGuard&&opposingDepth?.state==='observed_obstacle'){this.log('order_rejected',{id:o.id,reason:'opposing_wall_after_signal',order:o,opposingDepth});return}
       const stopRisk=stopRiskEstimate(this.book,{side:o.side,entry:fill.avg,qty:fill.qty,stop:o.stop,feeBps:this.config.feeBps??6,impactBps:this.config.impactBps??0});
       if(o.plan){
         const best=long?this.book.bids[0][0]:this.book.asks[0][0];
@@ -866,7 +897,7 @@ export class Hunter{
       }
       const denied=this.config.entryGuard?.(this.key,fill.usd,now,stopRisk);
       if(denied){this.log('order_rejected',{id:o.id,reason:denied,order:o,fill});return}
-      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',entryTiming:o.entryTiming??null,stopRisk,sizing:sizing?{mode:'risk',budget:sizing.budget,maxNotional:sizing.maxNotional,actualNotional:fill.usd}:null,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
+      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',entryTiming:o.entryTiming??null,opposingDepth:opposingDepth??null,signalOpposingDepth:o.opposingDepth??null,stopRisk,sizing:sizing?{mode:'risk',budget:sizing.budget,maxNotional:sizing.maxNotional,actualNotional:fill.usd}:null,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
       this.log('entry',{position:this.pos,order:o,fill,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
     }else if(this.pos){
       const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',fill=stressFill(sweep(this.book,side,p.remaining),side,p.impactBps??this.config.impactBps??0);
