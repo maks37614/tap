@@ -456,7 +456,7 @@ export function exactPriceDepth(book,side,price){
 export class WallStudy{
   constructor(side,price,book){
     this.side=side;this.price=price;this.previous=book;this.initialQty=exactPriceDepth(book,side,price);
-    this.currentQty=this.initialQty;this.prints=[];this.totalAdverseUsd=0;this.matchedUsd=0;this.refillUsd=0;this.removedUsd=0;this.unexplainedUsd=0;this.lateUsd=0;this.unknownUsd=0;this.overflowUsd=0;this.refillCycles=0;this.validIntervals=0;this.unknownIntervals=0;this.lastInterval=null;
+    this.currentQty=this.initialQty;this.prints=[];this.totalAdverseUsd=0;this.matchedUsd=0;this.refillUsd=0;this.removedUsd=0;this.unexplainedUsd=0;this.lateUsd=0;this.unknownUsd=0;this.overflowUsd=0;this.refillCycles=0;this.validIntervals=0;this.unknownIntervals=0;this.lastInterval=null;this.segmentRefillCycles=0;this.segmentMatchedUsd=0;this.segmentRefillUsd=0;this.transitions=Object.create(null);this.lastState='insufficient';
   }
   trade(t){
     if(t.p!==this.price||t.side!==(this.side==='LONG'?'SELL':'BUY')||!Number.isFinite(t.q)||t.q<=0||!Number.isFinite(t.exchangeAt))return;
@@ -467,14 +467,17 @@ export class WallStudy{
     const old=exactPriceDepth(this.previous,this.side,this.price),cur=exactPriceDepth(book,this.side,this.price);
     const m=matchDepthInterval(this.prints,this.previous,book);
     this.previous=book;this.currentQty=cur;this.prints=m.carry;this.lateUsd+=m.lateUsd;this.unknownUsd+=m.unknownUsd;
-    if(!m.valid||old===null||cur===null){this.unknownIntervals++;this.unknownUsd+=m.matchedWindowUsd;this.lastInterval=null;return}
+    if(!m.valid||old===null||cur===null){this.unknownIntervals++;this.unknownUsd+=m.matchedWindowUsd;this.lastInterval=null;this.segmentRefillCycles=0;this.segmentMatchedUsd=0;this.segmentRefillUsd=0;this.observeState();return}
     this.validIntervals++;
     const executed=m.traded.get(this.price)??0,removed=Math.max(0,old-cur),unexplained=Math.max(0,removed-executed);
     const refill=old>0&&cur>0?Math.max(0,Math.min(executed,cur-old+executed)):0;
     this.matchedUsd+=executed*this.price;this.removedUsd+=removed*this.price;this.unexplainedUsd+=unexplained*this.price;
-    this.refillUsd+=refill*this.price;if(refill>0)this.refillCycles++;
+    this.refillUsd+=refill*this.price;this.segmentMatchedUsd+=executed*this.price;this.segmentRefillUsd+=refill*this.price;if(refill>0){this.refillCycles++;this.segmentRefillCycles++}
     this.lastInterval={executedUsd:executed*this.price,removedUsd:removed*this.price,unexplainedUsd:unexplained*this.price,refillUsd:refill*this.price};
+    if(cur===0){this.segmentRefillCycles=0;this.segmentMatchedUsd=0;this.segmentRefillUsd=0}
+    this.observeState();
   }
+  observeState(){const state=this.snapshot().state;if(state!==this.lastState){this.transitions[state]=(this.transitions[state]??0)+1;this.lastState=state}}
   snapshot(){
     const initialUsd=this.initialQty===null?null:this.initialQty*this.price,currentUsd=this.currentQty===null?null:this.currentQty*this.price;
     const remainingRatio=initialUsd>0&&currentUsd!==null?currentUsd/initialUsd:null;
@@ -484,10 +487,10 @@ export class WallStudy{
     else if(this.lastInterval&&remainingRatio!==null){
       const l=this.lastInterval;
       if(remainingRatio<=.2&&l.removedUsd>0)state=l.unexplainedUsd>l.removedUsd*.5?'unexplained_reduction':'trade_supported_depletion';
-      else if(this.refillCycles>=2&&refillRatio>=.4&&remainingRatio>=.5)state='repeated_refill_proxy';
+      else if(this.segmentRefillCycles>=2&&this.segmentMatchedUsd>0&&this.segmentRefillUsd/this.segmentMatchedUsd>=.4&&remainingRatio>=.5)state='repeated_refill_proxy';
       else state='visible';
     }
-    return {version:'exact_wall_v1',state,initialUsd,currentUsd,remainingRatio,totalAdverseUsd:this.totalAdverseUsd,matchedUsd:this.matchedUsd,refillUsd:this.refillUsd,refillRatio,removedUsd:this.removedUsd,unexplainedUsd:this.unexplainedUsd,lateUsd:this.lateUsd,unknownUsd:this.unknownUsd,overflowUsd:this.overflowUsd,pendingUsd:this.prints.reduce((n,t)=>n+t.p*t.q,0),refillCycles:this.refillCycles,validIntervals:this.validIntervals,unknownIntervals:this.unknownIntervals,lastInterval:this.lastInterval};
+    return {version:'exact_wall_v1',state,initialUsd,currentUsd,remainingRatio,totalAdverseUsd:this.totalAdverseUsd,matchedUsd:this.matchedUsd,refillUsd:this.refillUsd,refillRatio,removedUsd:this.removedUsd,unexplainedUsd:this.unexplainedUsd,lateUsd:this.lateUsd,unknownUsd:this.unknownUsd,overflowUsd:this.overflowUsd,pendingUsd:this.prints.reduce((n,t)=>n+t.p*t.q,0),refillCycles:this.refillCycles,validIntervals:this.validIntervals,unknownIntervals:this.unknownIntervals,segmentRefillCycles:this.segmentRefillCycles,transitions:{...this.transitions},lastInterval:this.lastInterval};
   }
 }
 const standaloneHorizons=[1000,3000,5000,10000];
@@ -503,7 +506,8 @@ export class StandaloneStudies{
           c.samples[ms]=last&&end-last.at>=0&&end-last.at<=500?{observedMs:last.at-c.at,movePct:last.movePct,peakPct:c.peak,worstPct:c.worst}:null;
         }
       }
-      if(now>c.at+10000){this.emit('standalone_outcome',{id,source:c.source,side:c.side,levelPrice:c.p,samples:c.samples,firstEvent:c.firstEvent,tradeCount:c.tradeCount,wallContinuity:c.wallContinuity,wallEvidence:c.wallStudy?.snapshot()??null,at:now});this.active.delete(id)}
+      if(c.wallStudy)for(const ms of standaloneHorizons){const end=c.at+ms;if(now>end&&!Object.hasOwn(c.wallSamples,ms)){const at=c.wallStudy.previous?.at;c.wallSamples[ms]=Number.isFinite(at)&&at>=c.at&&end-at>=0&&end-at<=500?{observedMs:at-c.at,...c.wallStudy.snapshot()}:null}}
+      if(now>c.at+10000){this.emit('standalone_outcome',{id,source:c.source,side:c.side,levelPrice:c.p,samples:c.samples,firstEvent:c.firstEvent,tradeCount:c.tradeCount,wallContinuity:c.wallContinuity,wallEvidence:c.wallStudy?.snapshot()??null,wallSamples:c.wallSamples??null,at:now});this.active.delete(id)}
     }
   }
   book(book,now){this.advance(now);for(const c of this.active.values())if(c.wall){c.wallContinuity=wallContinuity(c.wall,book,c.side);c.wallStudy.book(book)}}
@@ -520,7 +524,7 @@ export class StandaloneStudies{
       if(this.active.size>=8||this.recent.some(x=>x.source===candidate.source&&x.side===candidate.side&&Math.abs(pct(x.p,candidate.p))<.12))continue;
       const move=pct(t.p,candidate.p)*(candidate.side==='LONG'?1:-1);
       const c={...candidate,id:this.idFactory(),at:now,last:{at:now,movePct:move},peak:move,worst:move,tradeCount:1,firstEvent:null,samples:{},wallContinuity:candidate.wall?wallContinuity(candidate.wall,book,candidate.side):null};
-      if(c.wall){c.wallStudy=new WallStudy(c.side,c.p,book);c.wallStudy.trade(t)}
+      if(c.wall){c.wallSamples={};c.wallStudy=new WallStudy(c.side,c.p,book);c.wallStudy.trade(t)}
       this.active.set(c.id,c);this.recent.push({...candidate,at:now,wall:undefined});if(this.recent.length>64)this.recent.shift();
       this.emit('standalone_contact',{id:c.id,source:c.source,side:c.side,levelPrice:c.p,price:t.p,wall:c.wall??null,threshold:c.threshold??null,at:now});
     }
