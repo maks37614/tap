@@ -193,9 +193,9 @@ export function compression(a){
   const accelerating=x.length===3&&x[2].at-x[1].at<x[1].at-x[0].at;
   return {count:b.length,shrinking,accelerating,highRisk:shrinking&&accelerating};
 }
-export function reactionPlan({level,levels,price,extreme,spread,feeBps=6,impactBps=3,volatility=0.1}){
+export function reactionPlan({level,levels,price,extreme,spread,feeBps=6,impactBps=3,volatility=0.1,stopBufferScale=1}){
   const long=level.side==='LONG',dir=long?1:-1;
-  const buffer=Math.max(0.035,spread*1.5,Math.min(0.15,volatility*0.35));
+  const buffer=Math.max(0.035,spread*1.5,Math.min(0.20,Math.min(0.15,volatility*0.35)*stopBufferScale));
   const stop=extreme*(1-dir*buffer/100);
   const risk=dir*pct(price,stop)*stop/price;
   const cost=2*(feeBps+impactBps)/100+spread;
@@ -251,6 +251,21 @@ export function impulseEvidence(trades,side,now,baseline){
   const renewedPressure=ready&&b.count>=2&&c.count>=2&&c.imbalance<=-.25&&b.imbalance>=.2&&a.imbalance<=-.35&&a.adverse>=Math.max(b.adverse*1.5,baseline*.25)&&a.progressPct<=-.015;
   const state=renewedPressure?'renewed_pressure':acceleration?'accelerating':stalled?'stalled':ready?'neutral':'insufficient';
   return {version:'impulse_v1',state,ready,acceleration,stalled,renewedPressure,windows};
+}
+// Stress estimate at the stop using current observable exit-side sweep slippage.
+// It is deliberately NOT a prediction of depth available at the future stop.
+export function stopRiskEstimate(book,{side,entry,qty,stop,feeBps=6,impactBps=3}){
+  if(!book||!['LONG','SHORT'].includes(side)||![entry,qty,stop,feeBps,impactBps].every(Number.isFinite)||entry<=0||qty<=0||stop<=0||feeBps<0||impactBps<0)return null;
+  const long=side==='LONG',dir=long?1:-1,exitSide=long?'SELL':'BUY';
+  const best=long?book.bids[0]?.[0]:book.asks[0]?.[0];
+  const fill=sweep(book,exitSide,qty);
+  if(!Number.isFinite(best)||best<=0||!fill.avg||fill.qty<qty*(1-1e-9))return {available:false,visibleQty:fill.qty,requestedQty:qty};
+  const slip=Math.max(0,dir*(1-fill.avg/best));
+  const stressedStop=stop*(1-dir*slip)*(1-dir*impactBps/10000);
+  const entryUsd=entry*qty,exitUsd=stressedStop*qty;
+  const fees=(entryUsd+exitUsd)*feeBps/10000;
+  const net=dir*(exitUsd-entryUsd)-fees;
+  return {available:true,stopAlreadyCrossed:long?best<=stop:best>=stop,priceRiskPct:dir*(entry-stop)/entry*100,visibleSlipPct:slip*100,stressedStop,estimatedLossPct:-100*net/entryUsd,estimatedLossUsd:-net,fees,visibleQty:fill.qty,requestedQty:qty};
 }
 export function executableMark(book,p,config){
   const side=p.side==='LONG'?'SELL':'BUY',dir=p.side==='LONG'?1:-1;
@@ -546,7 +561,7 @@ export class Hunter{
     const flow=this.flow(l,250,now),depth=depthMetrics(this.book,l),base=this.baselineMedian;
     const evidence={rebound,move,flow,depth,windows:Object.fromEntries([100,250,500,1000].map(ms=>[ms,this.flow(l,ms,now)])),baseline:base,spread:this.book.spread,depthUpdates:c.depthUpdates,minDepth:c.minDepth,maxDepth:c.maxDepth,postAdverse:c.postAdverse,postFavorable:c.postFavorable,approachMs:c.at-c.approach.at,bookAgeMs:now-this.book.at,bookExchangeAt:this.book.exchangeAt,tradeExchangeAt:t.exchangeAt,adverseProgressPct:c.worst,wallRatio:depth.wallRatio};
     const changes=this.priceSamples.slice(1).map((p,i)=>Math.abs(pct(p,this.priceSamples[i])));
-    const plan=reactionPlan({level:l,levels:this.levels,price:t.p,extreme:c.extreme,spread:this.book.spread,feeBps:this.config.feeBps??6,impactBps:this.config.impactBps??3,volatility:median(changes)});
+    const plan=reactionPlan({level:l,levels:this.levels,price:t.p,extreme:c.extreme,spread:this.book.spread,feeBps:this.config.feeBps??6,impactBps:this.config.impactBps??3,volatility:median(changes),stopBufferScale:this.config.stopBufferScale??1});
     const pressure=compression(c.approach);
     const absorption={replenishProxy:c.replenishProxy,replenishEvents:c.replenishEvents,adverseUsd:c.postAdverse,normalizedAdverse:base>0?c.postAdverse/base:0,depthRetention:c.startDepth.nearUsd>0?depth.nearUsd/c.startDepth.nearUsd:0};
     const scenario=reactionType(c.worst,move,rebound,c.profile.minRebound),wallFlow={...c.wallFlow};
@@ -575,7 +590,7 @@ export class Hunter{
     if(this.config.mode==='paper'){
       if((this.config.minQuality??0)>evidence.quality.score){this.log('order_rejected',{id:c.id,reason:'quality_threshold',quality:evidence.quality});return}
       if(this.pos||this.pending){this.log('order_rejected',{id:c.id,reason:'symbol_busy'});return}
-      this.pending={kind:'entry',id:c.id,levelId:l.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null,levelPrice:l.p,contactAt:c.at,signalAt:now,quality:evidence.quality,profile:c.profile,signalDepthUsd:depth.nearUsd,impulseState:impulse.state};
+      this.pending={kind:'entry',id:c.id,levelId:l.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null,levelPrice:l.p,contactAt:c.at,signalAt:now,quality:evidence.quality,profile:c.profile,signalDepthUsd:depth.nearUsd,impulseState:impulse.state,levelContext:{tf:l.tf??'unknown',session:l.session??null,round:evidence.round?.near??false,confluence:(l.sources?.length??1)>1,historyCoverage:l.historyReview?.coverage??'unknown',touches:l.touches??null}};
     }
   }
   closePosition(reason,p){
@@ -606,9 +621,17 @@ export class Hunter{
       const dir=long?1:-1,targetPrice=o.target===undefined?undefined:o.signalPrice*(1+dir*o.target/100),target=targetPrice===undefined?undefined:dir*pct(targetPrice,fill.avg);
       const cost=2*((this.config.feeBps??6)+(this.config.impactBps??0))/100+this.book.spread,risk=Math.abs(pct(o.stop,fill.avg));
       if(o.plan&&(risk>0.35||target-cost<0.12||target-cost<risk+cost)){this.log('order_rejected',{reason:'net_room_after_delay',order:o,fill});return}
+      const stopRisk=stopRiskEstimate(this.book,{side:o.side,entry:fill.avg,qty:fill.qty,stop:o.stop,feeBps:this.config.feeBps??6,impactBps:this.config.impactBps??0});
+      if(o.plan){
+        const best=long?this.book.bids[0][0]:this.book.asks[0][0];
+        if(long?best<=o.stop:best>=o.stop){this.log('order_rejected',{id:o.id,reason:'stop_already_crossed',order:o,stopRisk});return}
+        if((this.config.maxEstimatedStopLossPct??0)>0&&(!stopRisk?.available||stopRisk.estimatedLossPct>this.config.maxEstimatedStopLossPct)){
+          this.log('order_rejected',{id:o.id,reason:'estimated_stop_risk',order:o,stopRisk});return;
+        }
+      }
       const denied=this.config.entryGuard?.(this.key,fill.usd,now);
       if(denied){this.log('order_rejected',{id:o.id,reason:denied,order:o,fill});return}
-      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
+      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',stopRisk,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
       this.log('entry',{position:this.pos,order:o,fill,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
     }else if(this.pos){
       const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',fill=stressFill(sweep(this.book,side,p.remaining),side,p.impactBps??this.config.impactBps??0);
