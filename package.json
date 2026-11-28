@@ -1,6 +1,6 @@
 {
   "name": "tap-first-reaction",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -15,6 +15,7 @@
     "validate": "node src/validate.mjs",
     "compare:stops": "node src/compare-stops.mjs",
     "compare:sizes": "node src/compare-sizes.mjs",
-    "compare:entry-filters": "node src/compare-entry-filters.mjs"
+    "compare:entry-filters": "node src/compare-entry-filters.mjs",
+    "compare:reaction": "node src/compare-reaction.mjs"
   }
 }
