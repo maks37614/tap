@@ -27,5 +27,5 @@ export function symbolStatus(h,now=Date.now()){
   const price=h.lastTrade?.p??null;
   const nearest=price===null?null:h.levels.reduce((best,l)=>{const distance=(price/l.p-1)*100*(l.side==='LONG'?1:-1);return distance>=0&&(!best||distance<best.distance)?{p:l.p,side:l.side,tf:l.tf,score:l.score,distance}:best},null);
   return {key:h.key,price,bookAge,tradeAge,exchangeBookLag:h.book?h.book.at-h.book.exchangeAt:null,exchangeTradeLag:h.lastTrade?h.lastTrade.at-h.lastTrade.exchangeAt:null,
-    eligibility:h.eligibility??null,marketAllowed:h.marketAllowed?.(now)??true,status:h.blocked?'quarantined':h.marketAllowed?.(now)===false?'filtered':h.fresh(now)?'live':h.book?'stale':'waiting',levels:h.levels.length,nearest,contacts:h.contacts.size,exitStudies:h.exitStudies?.size??0,approaches:h.approaches.size,position:h.pos?.id??h.recovery?.id??null};
+    eligibility:h.eligibility??null,marketAllowed:h.marketAllowed?.(now)??true,status:h.blocked?'quarantined':h.marketAllowed?.(now)===false?'filtered':h.fresh(now)?'live':h.book?'stale':'waiting',levels:h.levels.length,nearest,contacts:h.contacts.size,exitStudies:h.exitStudies?.size??0,standaloneStudies:h.standalone?.active.size??0,approaches:h.approaches.size,position:h.pos?.id??h.recovery?.id??null};
 }
