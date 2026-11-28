@@ -72,3 +72,19 @@ export function entryGuard(a,c,key,notional,now=Date.now(),stopRisk=null){
   }
   return null;
 }
+
+// Budget available at the actual entry event; unrealized gains never enlarge it.
+export function sizingBudget(a,c,now=Date.now()){
+  const s=accountSnapshot(a,c,now),x=s.exposure;
+  if(a.invalid||s.unresolved||x.unknown||!(c.positionRiskPct>0))return null;
+  const capital=Math.max(0,s.cash-x.knownOpenLoss);
+  const reserveRate=1+2*(c.feeBps+c.impactBps)/10000;
+  let lossUsd=capital*c.positionRiskPct/100;
+  lossUsd=Math.min(lossUsd,c.startBalance*c.dailyLossPct/100+s.dayNet-x.knownOpenLoss);
+  if((c.maxPortfolioStopPct??0)>0){
+    if(x.unknownStop)return null;
+    lossUsd=Math.min(lossUsd,s.cash*c.maxPortfolioStopPct/100-x.estimatedStopUsd);
+  }
+  const notionalUsd=Math.max(0,(s.available-x.knownOpenLoss)/reserveRate);
+  return {lossUsd:Math.max(0,lossUsd),notionalUsd,capital};
+}
