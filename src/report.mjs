@@ -3,6 +3,8 @@ import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {join} from 'node:path';
 const quality=qualityStats();
+const orderRejections=Object.create(null),timing=Object.create(null);
+function duration(name,value){if(!Number.isFinite(value)||value<0)return;const t=timing[name]??={count:0,sum:0,max:0};t.count++;t.sum+=value;t.max=Math.max(t.max,value)}
 const file=process.argv[2]??join(process.env.DATA_DIR??'./data','events.ndjson');
 const counts={},open=new Map(),closed=new Set(),unresolved=new Set(),byVenue={},rejections={},byLevel={},byScenario={},byExit={},contacts=new Map(),signalsById=new Map();let net=0,gross=0,fees=0,wins=0,losses=0,positive=0,negative=0,bad=0,duplicates=0,completeContacts=0,abortedContacts=0;
 for await(const line of createInterface({input:createReadStream(file),crlfDelay:Infinity})){
@@ -22,7 +24,9 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
   }
   if(e.type==='contact_outcome'){completeContacts++;if(contacts.has(e.id))byLevel[contacts.get(e.id)].outcomes++;for(const [r,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n))rejections[r]=(rejections[r]??0)+n}
   if(e.type==='contact_aborted')abortedContacts++;
+  if(e.type==='order_rejected'){const reason=e.reason??'unknown';orderRejections[reason]=(orderRejections[reason]??0)+1}
   if(e.type==='entry'&&e.position?.id&&!open.has(e.position.id)&&!closed.has(e.position.id)){
+    duration('contactToSignalMs',e.position.signalAt-e.position.contactAt);duration('signalToEntryMs',e.position.at-e.position.signalAt);duration('contactToEntryMs',e.position.at-e.position.contactAt);
     open.set(e.position.id,{key:e.key,position:e.position});
     const scenario=e.position.scenario??signalsById.get(e.position.id)??'unknown';
     const g=byScenario[scenario]??={signals:0,entries:0,closed:0,wins:0,losses:0,net:0,positive:0,negative:0,fees:0,netExcursionSamples:0,peakNetPctSum:0,worstNetPctSum:0};g.entries++;
@@ -45,4 +49,4 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
   }
 }
 for(const g of Object.values(byScenario)){g.winRate=g.closed?g.wins/g.closed:null;g.profitFactor=g.negative?g.positive/g.negative:null;g.avgPeakNetPct=g.netExcursionSamples?g.peakNetPctSum/g.netExcursionSamples:null;g.avgWorstNetPct=g.netExcursionSamples?g.worstNetPctSum/g.netExcursionSamples:null}
-console.log(JSON.stringify({counts,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
+console.log(JSON.stringify({counts,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
