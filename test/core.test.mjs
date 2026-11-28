@@ -439,3 +439,22 @@ test('delayed dynamic entry uses latest budget and does not fall back to fixed n
  const denied=replaySweep(true);denied.h.config.dynamicSizing=true;denied.h.config.sizingBudget=()=>null;
  denied.book(100.09,12650);assert.equal(denied.h.pos,null);assert.ok(denied.events.some(e=>e.reason==='dynamic_size_unavailable'));
 });
+
+test('cached directional regime is invalidated for each accepted trade even at identical receive time',()=>{
+ const h=new Hunter('x',()=>{},{mode:'observe'});
+ h.onTrade({p:100,q:1,side:'BUY',exchangeAt:1000},1000);
+ const a=h.regime('LONG',1000);
+ assert.equal(a,h.regime('LONG',1000));
+ h.onTrade({p:100.01,q:2,side:'BUY',exchangeAt:1000},1000);
+ const b=h.regime('LONG',1000);
+ assert.equal(b.windows[0].count,2);
+ assert.equal(h.regime('SHORT',1000).windows[0].adverse,b.windows[0].favorable);
+ assert.equal(h.regime('LONG',2001).windows[0].count,0);
+ h.reset('gap',2001);assert.equal(h.regime('LONG',2001).windows[0].count,0);
+});
+test('account mark and exit decision use identical executable liquidation estimate',()=>{
+ const events=[],marks=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',feeBps:6,impactBps:3,latency:150,markExposure:(id,m)=>marks.push(m)});
+ h.pos={id:'a',side:'LONG',entry:100,entryUsd:100,exitUsd:0,qty:1,remaining:1,stop:99,at:1000,peak:0,target:.2};
+ h.onBook(normalizeBook([[100.3,2]],[[100.31,2]],1100,1100),1100);
+ assert.equal(marks.length,1);assert.equal(events.find(e=>e.type==='exit_signal').net,marks[0].netPct);
+});
