@@ -1,12 +1,12 @@
 import {Hunter} from './core.mjs';
-import {accountState,applyAccount,accountSnapshot,entryGuard} from './account.mjs';
+import {accountState,applyAccount,accountSnapshot,entryGuard,markExposure,observeEquity} from './account.mjs';
 // Counterfactual replay on normalized received events, starting a separate account.
 export function makeReplay(emit,options={}){
   const hunters=new Map(),account=accountState();
   let config,risk,seq=0,started=false,ended=false,reason=null,id=0,firstAt=null,lastAt=0,rows=0;
   const mode=options.mode??'observe';
   if(!['observe','paper'].includes(mode))throw Error('Invalid replay mode');
-  function onEvent(e){applyAccount(account,e);emit(e)}
+  function onEvent(e){applyAccount(account,e);if(e.type==='closed')observeEquity(account,risk,e.at);emit(e)}
   function apply(e){
     if(!e||e.seq!==seq+1||!Number.isFinite(e.at)||e.at<lastAt||ended)throw Error('Invalid tape sequence/time or trailing rows');
     seq=e.seq;lastAt=e.at;rows++;
@@ -17,9 +17,11 @@ export function makeReplay(emit,options={}){
       for(const k of ['notional','feeBps','impactBps','latency'])if(!Number.isFinite(config[k])||config[k]<0||k==='notional'&&config[k]===0)throw Error('Invalid replay '+k);
       if(!Number.isFinite(config.stopBufferScale)||config.stopBufferScale<.5||config.stopBufferScale>2||!Number.isFinite(config.maxEstimatedStopLossPct)||config.maxEstimatedStopLossPct<0||config.maxEstimatedStopLossPct>5)throw Error('Invalid replay stop settings');
       if(!Number.isFinite(config.minQuality)||config.minQuality<0||config.minQuality>100)throw Error('Invalid replay minQuality');
-      risk={startBalance:1000,maxPositions:3,dailyLossPct:2,drawdownPct:5,...e.metadata?.risk,...options.risk,feeBps:config.feeBps,impactBps:config.impactBps};
+      risk={openRiskGuard:false,maxPortfolioStopPct:0,startBalance:1000,maxPositions:3,dailyLossPct:2,drawdownPct:5,...e.metadata?.risk,...options.risk,feeBps:config.feeBps,impactBps:config.impactBps};
       for(const k of ['startBalance','maxPositions','dailyLossPct','drawdownPct'])if(!Number.isFinite(risk[k])||risk[k]<=0)throw Error('Invalid replay risk '+k);
-      config.entryGuard=(key,notional,now)=>entryGuard(account,risk,key,notional,now);return;
+      if(typeof risk.openRiskGuard!=='boolean'||!Number.isFinite(risk.maxPortfolioStopPct)||risk.maxPortfolioStopPct<0||risk.maxPortfolioStopPct>100)throw Error('Invalid portfolio risk settings');
+      config.entryGuard=(key,notional,now,stopRisk)=>entryGuard(account,risk,key,notional,now,stopRisk);
+      config.markExposure=(id,mark,now)=>{markExposure(account,id,mark,now);observeEquity(account,risk,now)};return;
     }
     if(e.kind==='end'){ended=true;reason=e.reason;return}
     if(e.kind==='seed'){
