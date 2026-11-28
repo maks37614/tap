@@ -335,9 +335,41 @@ export class VisibleWalls{
     return {threshold,baselineReady:ready,largest:walls[0]??null,persistent:walls.find(w=>w.persistent)??null};
   }
 }
+// Experimental net-profit retracement trigger. A trigger is not a guaranteed fill.
+export function profitProtection(peak,net){
+  if(!Number.isFinite(peak)||!Number.isFinite(net)||peak<.20)return {armed:false,trigger:false,floor:null};
+  const floor=Math.max(.05,peak-Math.max(.10,peak*.40));
+  return {armed:true,trigger:net<=floor,floor};
+}
+const exitHorizons=[1000,3000,5000,10000,30000];
+// Hypothetical full-position liquidation at future observed books, not actual trades.
+export function postExitMark(book,p){
+  const side=p.side==='LONG'?'SELL':'BUY',dir=p.side==='LONG'?1:-1;
+  const fill=stressFill(sweep(book,side,p.qty),side,p.impactBps??0);
+  if(!fill.avg||fill.qty<p.qty*(1-1e-9))return null;
+  const net=dir*(fill.usd-p.entryUsd)-(fill.usd+p.entryUsd)*(p.feeBps??6)/10000;
+  return {netPct:100*net/p.entryUsd,price:fill.avg};
+}
+export function updateExitStudy(study,book,now){
+  // Freeze each horizon from the last observed book at or before that horizon.
+  for(const ms of exitHorizons){
+    const end=study.at+ms;
+    if(now>end&&!Object.hasOwn(study.samples,ms)){
+      const last=study.last;
+      study.samples[ms]=last&&end-last.at>=0&&end-last.at<=500&&last.mark?
+        {observedMs:last.at-study.at,netPct:last.mark.netPct,deltaPct:last.mark.netPct-study.realizedPct}:null;
+    }
+  }
+  if(now<=study.at+30000&&now>=study.at){
+    const mark=postExitMark(book,study.position);
+    study.last={at:now,mark};
+    if(mark){study.count++;const delta=mark.netPct-study.realizedPct;study.bestDeltaPct=Math.max(study.bestDeltaPct??-Infinity,delta);study.worstDeltaPct=Math.min(study.worstDeltaPct??Infinity,delta)}
+  }
+  return now>study.at+30000;
+}
 export class Hunter{
   constructor(key,emit,config){
-    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,recovery:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null,priceSamples:[],lastPriceBucket:null,tradeSizes:[],sizeBucket:null,sizeBase:0,sizeReady:false,chartBars:[],chartSegment:0,eligibility:null,flowCache:null,baselineMedian:0,visibleWalls:new VisibleWalls()});
+    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,recovery:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null,priceSamples:[],lastPriceBucket:null,tradeSizes:[],sizeBucket:null,sizeBase:0,sizeReady:false,chartBars:[],chartSegment:0,eligibility:null,flowCache:null,baselineMedian:0,visibleWalls:new VisibleWalls(),exitStudies:new Map()});
   }
   log(type,data={}){this.emit({type,key:this.key,...data,at:this.eventAt??Date.now()})}
   setLevels(levels,now=Date.now()){
@@ -375,6 +407,8 @@ export class Hunter{
     this.eventAt=now;
     this.config.record?.({kind:'reset',key:this.key,at:now,reason});
     this.chartSegment++;this.chartBars=[];this.visibleWalls=new VisibleWalls();
+    for(const study of this.exitStudies.values())this.log('post_exit_aborted',{id:study.id,reason,samples:study.samples});
+    this.exitStudies.clear();
     if(this.pos){if(this.pos.chart)this.pos.chart.gap=true;this.log('unresolved',{reason,position:this.pos});this.blocked=true;if(this.config.recoverPositions)this.recovery={...this.pos};this.pos=null}
     if(this.pending)this.log('order_rejected',{reason,order:this.pending});
     for(const c of this.contacts.values())this.log('contact_aborted',{reason,id:c.id,level:c.level,samples:c.samples});
@@ -385,6 +419,7 @@ export class Hunter{
     this.config.record?.({kind:'book',key:this.key,at:now,book});
     if(!book||Math.abs(now-book.exchangeAt)>2500){this.reset('invalid_or_stale_book',now);return}
     const previous=this.book;this.book=book;this.visibleWalls.update(book,now);
+    if(this.freshBook(now))for(const [id,study] of this.exitStudies){if(updateExitStudy(study,book,now)){this.log('post_exit_outcome',{id,exitReason:study.reason,realizedPct:study.realizedPct,samples:study.samples,count:study.count,bestDeltaPct:study.bestDeltaPct,worstDeltaPct:study.worstDeltaPct});this.exitStudies.delete(id)}}
     if(this.recovery&&this.freshBook(now)){
       this.pos=this.recovery;this.recovery=null;this.blocked=false;
       this.log('recovery_resumed',{id:this.pos.id,position:this.pos,gapUnknown:true});
@@ -413,8 +448,9 @@ export class Hunter{
       if(markNet){p.peakNetPct=Math.max(p.peakNetPct??-Infinity,markNet.netPct);p.worstNetPct=Math.min(p.worstNetPct??Infinity,markNet.netPct)}
       const regime=flowRegime(this.trades,p.side,now);
       const adverse=regime.reversal&&markNet&&markNet.netPct>0&&p.peakNetPct-markNet.netPct>=0.06;
-      const reason=(long?mark<=p.stop:mark>=p.stop)?'stop':move>=(p.target??0.65)?'target':(p.peak>=Math.max(0.25,(p.target??0.65)*0.55)&&p.peak-move>=Math.max(0.08,(p.target??0.65)*0.28))?'reaction_fade':adverse?'flow_reversal':now-p.at>=15000?'time_stop':null;
-      if(reason){this.log('exit_signal',{id:p.id,reason,mark,move,net:markNet?.netPct??null,regime});this.pending={kind:'exit',due:now+this.config.latency,reason}}
+      const protection=profitProtection(p.peakNetPct,markNet?.netPct);
+      const reason=(long?mark<=p.stop:mark>=p.stop)?'stop':move>=(p.target??0.65)?'target':(p.peak>=Math.max(0.25,(p.target??0.65)*0.55)&&p.peak-move>=Math.max(0.08,(p.target??0.65)*0.28))?'reaction_fade':adverse?'flow_reversal':this.config.profitProtection&&protection.trigger?'profit_retracement':now-p.at>=15000?'time_stop':null;
+      if(reason){this.log('exit_signal',{id:p.id,reason,mark,move,net:markNet?.netPct??null,regime,protection});this.pending={kind:'exit',due:now+this.config.latency,reason}}
     }
   }
   onTrade(t,now=Date.now()){
@@ -511,7 +547,12 @@ export class Hunter{
   }
   closePosition(reason,p){
     const gross=(p.exitUsd-p.entryUsd)*(p.side==='LONG'?1:-1),fees=(p.exitUsd+p.entryUsd)*(p.feeBps??this.config.feeBps)/10000;
-    this.log('closed',{id:p.id,reason,gross,fees,impactUsd:p.impactUsd,net:gross-fees,position:p});this.pos=null;
+    const net=gross-fees;
+    this.log('closed',{id:p.id,reason,gross,fees,impactUsd:p.impactUsd,net,position:p});this.pos=null;
+    if(p.entryUsd>0&&p.qty>0&&Number.isFinite(net)){
+      if(this.exitStudies.size>=16){const [id,old]=this.exitStudies.entries().next().value;this.log('post_exit_aborted',{id,reason:'study_capacity',samples:old.samples});this.exitStudies.delete(id)}
+      this.exitStudies.set(p.id,{id:p.id,reason,at:this.eventAt,realizedPct:100*net/p.entryUsd,position:{side:p.side,qty:p.qty,entryUsd:p.entryUsd,feeBps:p.feeBps??this.config.feeBps,impactBps:p.impactBps??this.config.impactBps},samples:{},last:null,count:0,bestDeltaPct:null,worstDeltaPct:null});
+    }
   }
   execute(now){
     const o=this.pending;if(!o)return;this.pending=null;
