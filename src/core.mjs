@@ -778,6 +778,13 @@ export class Hunter{
     const absorptionRate=absorptionSpeed(c,base,now),impulse=this.impulse(l.side,now);
     Object.assign(evidence,{plan,pressure,absorption,absorptionRate,regime,impulse,replenishment,scenario,wallFlow,depthAttribution:{...c.depthAttribution,pendingUsd:c.depthPrints.reduce((sum,t)=>sum+t.p*t.q,0)},profile:c.profile,round:l.round??roundPriceEvidence(l.p),visibleWall:this.visibleWalls.near(l,now),approachWall:c.approach.wallEvidence,wallContinuity:wallContinuity(c.approach.wallEvidence?.persistent??c.approach.wallEvidence?.largest,this.book,l.side),largeAdverse:c.largeAdverse,largeFavorable:c.largeFavorable,tradeSizeMedian:this.sizeBase});
     evidence.quality=signalQuality(l,evidence,age);c.latestEvidence=evidence;
+    // Preserve the earliest fully qualified reaction as an observation, not an order.
+    // A later impulse must consist of prints strictly after that observation.
+    if(c.firstQualified&&this.config.entryTiming==='impulse'){
+      const later=impulseEvidence(this.trades.filter(p=>p.at>c.firstQualified.at),l.side,now,base);
+      evidence.entryTiming={mode:'impulse',firstQualifiedAt:c.firstQualified.at,waitMs:now-c.firstQualified.at,impulse:later};
+      if(move<0||regime.reversal||later.renewedPressure){c.invalidated=true;c.rejectionCounts.reaction_failed_while_waiting=(c.rejectionCounts.reaction_failed_while_waiting??0)+1;this.log('entry_wait_aborted',{id:c.id,reason:'renewed_pressure_or_lost_reclaim',move,firstQualifiedAt:c.firstQualified.at});return}
+    }
     const reasons=[];
     if(this.baseline.length<10||base<=0)reasons.push('baseline_warmup');
     if(c.preFlow.adverse<Math.max(100,base*0.35))reasons.push('weak_adverse_flow');
@@ -794,11 +801,18 @@ export class Hunter{
     if(regime.reversal)reasons.push('persistent_adverse_flow');
     if(!plan.eligible)reasons.push('insufficient_net_room');
     if(reasons.length){for(const r of reasons)c.rejectionCounts[r]=(c.rejectionCounts[r]??0)+1;return}
+    if(!c.firstQualified){
+      c.firstQualified={at:now,price:t.p,move,quality:evidence.quality.score};
+      if(this.config.entryTiming==='impulse')this.log('entry_wait',{id:c.id,level:l,firstQualified:c.firstQualified});
+    }
+    if(this.config.entryTiming==='impulse'){
+      if(!evidence.entryTiming?.impulse.acceleration){c.rejectionCounts.waiting_for_impulse=(c.rejectionCounts.waiting_for_impulse??0)+1;return}
+    }else evidence.entryTiming={mode:'reaction',firstQualifiedAt:c.firstQualified.at,waitMs:0};
     c.signaled=true;c.scenario=scenario;c.signalQuality=evidence.quality;this.log('signal',{id:c.id,level:l,price:t.p,evidence});
     if(this.config.mode==='paper'){
       if((this.config.minQuality??0)>evidence.quality.score){this.log('order_rejected',{id:c.id,reason:'quality_threshold',quality:evidence.quality});return}
       if(this.pos||this.pending){this.log('order_rejected',{id:c.id,reason:'symbol_busy'});return}
-      this.pending={kind:'entry',id:c.id,levelId:l.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null,levelPrice:l.p,contactAt:c.at,signalAt:now,quality:evidence.quality,profile:c.profile,signalDepthUsd:depth.nearUsd,impulseState:impulse.state,levelContext:{tf:l.tf??'unknown',session:l.session??null,round:evidence.round?.near??false,confluence:(l.sources?.length??1)>1,historyCoverage:l.historyReview?.coverage??'unknown',freshness:l.freshness??'uncertain',actualTouches:l.actualTouches??null,touches:l.touches??null}};
+      this.pending={kind:'entry',id:c.id,levelId:l.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null,levelPrice:l.p,contactAt:c.at,signalAt:now,quality:evidence.quality,profile:c.profile,signalDepthUsd:depth.nearUsd,entryTiming:evidence.entryTiming,impulseState:impulse.state,levelContext:{tf:l.tf??'unknown',session:l.session??null,round:evidence.round?.near??false,confluence:(l.sources?.length??1)>1,historyCoverage:l.historyReview?.coverage??'unknown',freshness:l.freshness??'uncertain',actualTouches:l.actualTouches??null,touches:l.touches??null}};
     }
   }
   closePosition(reason,p){
@@ -819,7 +833,7 @@ export class Hunter{
         const c=this.contacts.get(o.id),l=this.levels.find(l=>l.id===o.levelId),mark=long?this.book.bids[0][0]:this.book.asks[0][0];
         const distance=l?pct(mark,l.p)*(long?1:-1):null;
         const depth=l?depthMetrics(this.book,l):null;
-        const reason=!c||c.invalidated||!l||!this.levelAllowed(l)?'level_invalidated':now-c.at>c.profile.maxWindowMs?'reaction_expired_after_signal':c.worst<-c.profile.maxBreak?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>c.profile.spreadLimit?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':this.regime(o.side,now).reversal?'flow_reversed_after_signal':null;
+        const reason=!c||c.invalidated||!l||!this.levelAllowed(l)?'level_invalidated':now-c.at>c.profile.maxWindowMs?'reaction_expired_after_signal':c.worst<-c.profile.maxBreak?'breakthrough_after_signal':distance<0?'lost_reclaim_after_signal':this.book.spread>c.profile.spreadLimit?'spread_after_signal':!depth||depth.nearUsd<=0||depth.nearUsd<o.signalDepthUsd*.8?'depth_lost_after_signal':this.regime(o.side,now).reversal?'flow_reversed_after_signal':o.entryTiming?.mode==='impulse'&&impulseEvidence(this.trades.filter(p=>p.at>o.entryTiming.firstQualifiedAt),o.side,now,this.baselineMedian).renewedPressure?'renewed_pressure_after_signal':null;
         if(reason){this.log('order_rejected',{id:o.id,reason,order:o,executionEvidence:{distance,depth,spread:this.book.spread}});return}
       }
       const side=long?'BUY':'SELL';
@@ -851,7 +865,7 @@ export class Hunter{
       }
       const denied=this.config.entryGuard?.(this.key,fill.usd,now,stopRisk);
       if(denied){this.log('order_rejected',{id:o.id,reason:denied,order:o,fill});return}
-      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',stopRisk,sizing:sizing?{mode:'risk',budget:sizing.budget,maxNotional:sizing.maxNotional,actualNotional:fill.usd}:null,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
+      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',entryTiming:o.entryTiming??null,stopRisk,sizing:sizing?{mode:'risk',budget:sizing.budget,maxNotional:sizing.maxNotional,actualNotional:fill.usd}:null,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
       this.log('entry',{position:this.pos,order:o,fill,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
     }else if(this.pos){
       const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',fill=stressFill(sweep(this.book,side,p.remaining),side,p.impactBps??this.config.impactBps??0);
