@@ -8,6 +8,7 @@ import {entryGuard,accountSnapshot} from './account.mjs';
 import {createTape} from './tape.mjs';
 import {makeView,symbolStatus} from './view.mjs';
 import {serveDashboard,diagnostics} from './dashboard.mjs';
+import {inspectDisk,diskDecision} from './storage.mjs';
 const env=process.env;
 function num(k,d,min,max){const n=Number(env[k]??d);if(!Number.isFinite(n)||n<min||n>max)throw Error('Invalid '+k);return n}
 const config={adaptiveReaction:env.ADAPTIVE_REACTION==='1',minQuality:Math.floor(num('MIN_QUALITY',0,0,100)),notional:num('NOTIONAL',100,1,100000),feeBps:num('FEE_BPS',6,0,100),latency:num('LATENCY_MS',150,0,10000),impactBps:num('IMPACT_BPS',3,0,100),mode:env.MODE??'observe',recoverPositions:env.RECOVER_POSITIONS==='1'&&(env.MODE??'observe')==='paper'};
@@ -20,6 +21,9 @@ const venues=[...new Set((env.EXCHANGES??'binance,bybit').split(','))];
 if(venues.some(v=>!['binance','bybit'].includes(v)))throw Error('Unknown exchange');
 const dir=env.DATA_DIR??'./data';mkdirSync(dir,{recursive:true});
 const auditFile=join(dir,'events.ndjson');
+const mb=1048576,storagePolicy={minFreeBytes:num('MIN_FREE_MB',512,64,1e7)*mb,maxAuditBytes:num('MAX_AUDIT_MB',512,1,1e7)*mb,maxTapeBytes:num('MAX_TOTAL_TAPE_MB',1024,1,1e7)*mb};
+function readStorage(){try{const usage=inspectDisk(dir);return {...usage,...diskDecision(usage,storagePolicy)}}catch(e){return {researchBlocked:true,tapeBlocked:true,reason:'disk_unknown',tapeReason:'disk_unknown',tapeRemaining:0}}}
+let storage=readStorage(),storageLatch=storage.researchBlocked;
 const view=makeView(),liveHunters=new Map();
 const prior=await readAuditState(auditFile,Date.now(),view.apply);
 if((prior.invalid||prior.account.invalid)&&config.mode==='paper')throw Error('Audit/account invalid; review before paper trading');
@@ -37,16 +41,26 @@ function emit(e){
   if(['start','feed_disconnect','error','signal','entry','closed','unresolved','recovery_resumed'].includes(e.type))console.log(line);
 }
 emit({type:'start',at:Date.now(),config,risk,venues,max,min,priorUnresolved:prior.open.size,invalidAuditRows:prior.invalid,account:accountSnapshot(prior.account,risk)});
-const tape=env.RECORD_TAPE==='1'?createTape(dir,num('TAPE_MAX_MB',256,1,4096)*1024*1024,{config:{...config},risk,counterfactualReplay:true},emit):null;
+const tapeMax=Math.min(num('TAPE_MAX_MB',256,1,4096)*mb,storage.tapeRemaining??0);
+const tape=env.RECORD_TAPE==='1'&&!storage.tapeBlocked&&tapeMax>=mb?createTape(dir,tapeMax,{config:{...config},risk,counterfactualReplay:true},emit):null;
+if(env.RECORD_TAPE==='1'&&!tape)emit({type:'tape_end',at:Date.now(),reason:storage.tapeReason??'tape_budget_insufficient'});
+if(storageLatch)emit({type:'storage_guard',at:Date.now(),reason:storage.reason,storage});
+refreshers.push(setInterval(()=>{
+  const next=readStorage();
+  if(next.researchBlocked&&!storageLatch){storageLatch=true;emit({type:'storage_guard',at:Date.now(),reason:next.reason,storage:next})}
+  storage=next;
+  if(storage.tapeBlocked)tape?.stop(storage.tapeReason);
+},15000));
+config.researchAllowed=()=>!storageLatch;
 config.record=tape?.record;
-config.entryGuard=(key,notional,now)=>prior.invalid?'audit_invalid':entryGuard(prior.account,risk,key,notional,now);
+config.entryGuard=(key,notional,now)=>storageLatch?'storage_guard':prior.invalid?'audit_invalid':entryGuard(prior.account,risk,key,notional,now);
 const diag=diagnostics();
 stops.push(()=>diag.close());
 if(env.DASHBOARD!=='0'){
   const server=serveDashboard({host:env.DASHBOARD_HOST??'127.0.0.1',port:Math.floor(num('DASHBOARD_PORT',8787,1,65535)),token:env.DASHBOARD_TOKEN??'',chart:id=>view.chart(id),snapshot:()=>{
     const now=Date.now();return {at:now,mode:config.mode,startBalance:risk.startBalance,account:accountSnapshot(prior.account,risk,now),auditInvalid:prior.invalid+prior.account.invalid,
       symbols:[...liveHunters.values()].map(h=>symbolStatus(h,now)).sort((a,b)=>a.key.localeCompare(b.key)),
-      positions:[...prior.open].map(([id,row])=>({...row,unresolved:prior.account.open.get(id)?.unresolved??true})),view:view.snapshot(),diagnostics:diag.snapshot()};
+      positions:[...prior.open].map(([id,row])=>({...row,unresolved:prior.account.open.get(id)?.unresolved??true})),view:view.snapshot(),diagnostics:diag.snapshot(),storage:{...storage,latched:storageLatch}};
   },onError:e=>emit({type:'error',key:'dashboard',at:Date.now(),reason:e.message})});
   stops.push(()=>{server.close();server.closeAllConnections()});
 }
@@ -83,6 +97,7 @@ async function launch(v){
         const needed=[...new Set([...prior.open.values()].filter(p=>p.key.startsWith(v+':')).map(p=>p.key.slice(v.length+1)))];
         for(const symbol of needed){if(stopping)return;if(!hunters.has(symbol))try{await load(symbol)}catch(e){emit({type:'error',venue:v,symbol,at:Date.now(),reason:'recovery_load:'+e.message})}}
       }
+      if(storageLatch)return;
       const pool=await universe(v,min,10000);
       if(stopping)return;
       const batch=probeBatch(pool,cursor,probeCount);cursor=batch.cursor;
@@ -105,11 +120,11 @@ async function launch(v){
       }
       // Hysteresis avoids churning around the rank boundary. Retain busy instruments.
       for(const symbol of desired){
-        if(stopping)break;if(hunters.has(symbol)||hunters.size>=max)continue;
+        if(stopping||storageLatch)break;if(hunters.has(symbol)||hunters.size>=max)continue;
         try{await load(symbol)}catch(e){emit({type:'error',venue:v,symbol,at:Date.now(),reason:'history_or_feed:'+e.message})}
       }
       for(const [symbol,h] of hunters){
-        if(stopping)break;if(Date.now()-loaded.get(symbol)<15*60000)continue;
+        if(stopping||storageLatch)break;if(Date.now()-loaded.get(symbol)<15*60000)continue;
         try{const candles=await history(v,symbol);if(stopping)break;h.setLevels(levelsFrom(candles));loaded.set(symbol,Date.now())}
         catch(e){emit({type:'error',venue:v,symbol,at:Date.now(),reason:'refresh:'+e.message});h.setLevels([])}
       }
