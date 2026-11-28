@@ -108,3 +108,10 @@ test('synthetic reclaim reaches a delayed paper entry',()=>{
 test('synthetic deep breakthrough never signals even after reclaim',()=>{
  const {events,h}=replaySweep(false);assert.equal(h.pending,null);assert.ok(!events.some(e=>e.type==='signal'));
 });
+
+test('portfolio denial at delayed execution cannot create a paper position',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',notional:100,latency:150,feeBps:6,entryGuard:()=> 'max_positions'});
+ h.lastTrade={at:1000,exchangeAt:1000};h.pending={kind:'entry',id:'x',side:'LONG',signalPrice:100,stop:99,due:1150};
+ h.onBook(normalizeBook([[99.99,10]],[[100,10]],1150,1150),1150);
+ assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason==='max_positions'));assert.ok(!events.some(e=>e.type==='entry'));
+});
