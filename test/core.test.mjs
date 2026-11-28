@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -183,4 +183,17 @@ test('model trade stores recorded candles and actual modeled exit fill markers',
  assert.equal(p.chart.fills.length,1);assert.equal(p.chart.fills[0].at,13150);
  assert.equal(p.chart.bars.at(-1).c,100.2);
  assert.equal(p.levelPrice,100);
+});
+
+test('quality score is bounded and missing observations are not rewarded',()=>{
+ const q=signalQuality({}, {}, undefined);assert.equal(q.score,0);
+ const e={absorption:{normalizedAdverse:2,depthRetention:1},absorptionRate:{refillRatio:.6},flow:{favorable:1000,adverse:10},regime:{exhaustion:true,acceleration:true},plan:{netRoom:.6,risk:.1,cost:.18},depth:{wallRatio:5},rebound:.16,adverseProgressPct:0,spread:.01};
+ const a=signalQuality({score:90},e,200);assert.ok(a.score>=90&&a.score<=100);
+ assert.equal(a.version,'quality_v1');
+ assert.ok(signalQuality({score:90},{...e,pressure:{highRisk:true}},200).score<a.score);
+ assert.ok(signalQuality({score:40},e,200).score<a.score);
+});
+test('quality threshold is optional and does not erase research signals',()=>{
+ const {events,h,book}=replaySweep(true);const signal=events.find(e=>e.type==='signal');assert.ok(signal.evidence.quality.score>0);
+ book(100.09,12650);assert.equal(h.pos.quality.score,signal.evidence.quality.score);
 });
