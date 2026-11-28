@@ -71,7 +71,7 @@ export function feed(venue,symbols,hunters,emit){
             if(msg.topic?.startsWith('orderbook.')){
               const h=hunters.get(d.s);if(!h)return;
               let b=books.get(d.s);
-              if(msg.type==='snapshot'){if(b)h.reset('bybit_new_snapshot');b={b:new Map(),a:new Map(),u:0,seq:0};books.set(d.s,b)}
+              if(msg.type==='snapshot'){if(b)h.reset('bybit_new_snapshot',now);b={b:new Map(),a:new Map(),u:0,seq:0};books.set(d.s,b)}
               else if(msg.type!=='delta'||!b||d.u<b.u||d.seq<b.seq){fail('bybit_sequence_or_snapshot');return}
               else if(d.u===b.u&&d.seq===b.seq)return;
               for(const k of ['b','a'])for(const [p,q] of d[k]){if(+q===0)b[k].delete(p);else b[k].set(p,q)}
@@ -85,7 +85,7 @@ export function feed(venue,symbols,hunters,emit){
             if(kind==='depth'){
               const prev=last.get(d.s);
               if(prev!==undefined&&d.u<=prev)return;
-              if(prev!==undefined&&d.pu!==prev){h.reset('binance_depth_sequence_gap')}
+              if(prev!==undefined&&d.pu!==prev){h.reset('binance_depth_sequence_gap',now)}
               last.set(d.s,d.u);h.onBook(normalizeBook(d.b,d.a,now,+d.T),now);
             }else if(unique(d.s,d.a))h.onTrade({p:+d.p,q:+(d.nq??d.q),side:d.m?'SELL':'BUY',exchangeAt:+d.T},now);
           }
