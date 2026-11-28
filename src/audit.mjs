@@ -2,21 +2,41 @@ import {createReadStream,existsSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {accountState,applyAccount} from './account.mjs';
 export function reduceAudit(state,e,now){
-  if(state.account)applyAccount(state.account,e);
-  if(e.type==='entry'&&e.position?.id&&!state.open.has(e.position.id))state.open.set(e.position.id,{key:e.key,position:{...e.position}});
-  if(e.type==='exit_fill'&&state.open.has(e.id)){
-    const row=state.open.get(e.id),p=row.position;
-    if(e.key!==row.key||!Number.isFinite(e.fill?.qty)||!Number.isFinite(e.fill?.usd)||!Number.isFinite(e.remaining)||e.fill.qty<0||e.fill.usd<0||e.remaining<0||Math.abs(p.remaining-e.fill.qty-e.remaining)>Math.max(1e-8,p.qty*1e-8)){state.invalid++;return}
-    row.position={...p,remaining:e.remaining,exitUsd:p.exitUsd+e.fill.usd,impactUsd:(p.impactUsd??0)+(e.fill.impactUsd??0)};
-    if(e.position&&(Math.abs(row.position.exitUsd-e.position.exitUsd)>1e-6||e.position.id!==e.id))state.invalid++;
-    else if(e.position?.chart)row.position.chart=e.position.chart;
+  const account=state.account,invalid=()=>{state.invalid++;return false};
+  const row=state.open.get(e.id??e.position?.id);
+  if(e.type==='entry'){
+    const p=e.position;
+    if(!p?.id||state.open.has(p.id)||account?.closed.has(p.id))return invalid();
+    if(account&&(!e.key||!['LONG','SHORT'].includes(p.side)||![p.qty,p.remaining,p.entryUsd,p.exitUsd,p.entry,p.stop,p.at].every(Number.isFinite)||p.qty<=0||p.remaining!==p.qty||p.entryUsd<=0||p.exitUsd!==0||p.entry<=0||p.stop<=0))return invalid();
+    state.open.set(p.id,{key:e.key,position:{...p}});
   }
-  if(e.type==='unresolved'&&state.open.has(e.position?.id)){const row=state.open.get(e.position.id);if(e.position.chart)row.position.chart={...e.position.chart,gap:true}}
-  if(e.type==='closed'&&e.id)state.open.delete(e.id);
+  if(e.type==='exit_fill'){
+    if(!row)return invalid();
+    const p=row.position,impact=e.fill?.impactUsd??0;
+    if(e.key!==row.key||![e.fill?.qty,e.fill?.usd,e.remaining,impact].every(Number.isFinite)||e.fill.qty<0||e.fill.usd<0||impact<0||e.remaining<0||(e.fill.qty===0&&e.fill.usd!==0)||Math.abs(p.remaining-e.fill.qty-e.remaining)>Math.max(1e-8,p.qty*1e-8))return invalid();
+    const next={...p,remaining:e.remaining,exitUsd:p.exitUsd+e.fill.usd,impactUsd:(p.impactUsd??0)+impact};
+    if(!Number.isFinite(next.exitUsd)||!Number.isFinite(next.impactUsd))return invalid();
+    if(e.position&&(!Number.isFinite(e.position.exitUsd)||Math.abs(next.exitUsd-e.position.exitUsd)>1e-6||e.position.id!==e.id||e.position.remaining!==undefined&&Math.abs(next.remaining-e.position.remaining)>Math.max(1e-8,p.qty*1e-8)))return invalid();
+    if(e.position?.chart)next.chart=e.position.chart;
+    row.position=next;
+  }
+  if(e.type==='unresolved'&&row){if(e.position.chart)row.position.chart={...e.position.chart,gap:true}}
+  if(e.type==='closed'){
+    if(account?.closed.has(e.id))return false;
+    if(!row)return invalid();
+    if(account){
+      const p=row.position,expectedGross=(p.exitUsd-p.entryUsd)*(p.side==='LONG'?1:-1);
+      if(e.key!==row.key||![e.net,e.gross,e.fees,e.at].every(Number.isFinite)||!Number.isFinite(new Date(e.at).getTime())||e.fees<0||p.remaining>p.qty*1e-9||Math.abs(e.gross-expectedGross)>1e-6||Math.abs(e.net-(e.gross-e.fees))>1e-6)return invalid();
+      if(Number.isFinite(p.feeBps)&&Math.abs(e.fees-(p.entryUsd+p.exitUsd)*p.feeBps/10000)>1e-6)return invalid();
+    }
+    state.open.delete(e.id);
+  }
+  if(account)applyAccount(account,e);
   if((e.type==='contact'||e.type==='level_skipped')&&e.key&&e.level?.id&&Number.isFinite(e.at)&&e.at<=now&&now-e.at<86400000){
     let levels=state.consumed.get(e.key);if(!levels){levels=new Map();state.consumed.set(e.key,levels)}
     levels.set(e.level.id,{...e.level,at:e.at});
   }
+  return true;
 }
 // Only the last 24h of consumed levels is used for new hunters.
 export function pruneConsumed(state,now){
@@ -34,9 +54,7 @@ export async function readAuditState(file,now=Date.now(),onEvent=()=>{}){
     if(!line.trim())continue;
     let e;try{e=JSON.parse(line)}catch{state.invalid++;continue}
     if(!e||typeof e.type!=='string'){state.invalid++;continue}
-    const wasOpen=e.type==='closed'&&state.open.has(e.id);
-    reduceAudit(state,e,now);
-    if(e.type!=='closed'||wasOpen)onEvent(e);
+    if(reduceAudit(state,e,now))onEvent(e);
   }
   for(const p of state.account.open.values())p.unresolved=true;
   return state;
