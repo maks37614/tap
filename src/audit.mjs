@@ -16,14 +16,16 @@ export function reduceAudit(state,e,now){
     levels.set(e.level.id,{...e.level,at:e.at});
   }
 }
-export async function readAuditState(file,now=Date.now()){
+export async function readAuditState(file,now=Date.now(),onEvent=()=>{}){
   const state={open:new Map(),consumed:new Map(),invalid:0,account:accountState()};
   if(!existsSync(file))return state;
   for await(const line of createInterface({input:createReadStream(file),crlfDelay:Infinity})){
     if(!line.trim())continue;
     let e;try{e=JSON.parse(line)}catch{state.invalid++;continue}
     if(!e||typeof e.type!=='string'){state.invalid++;continue}
+    const wasOpen=e.type==='closed'&&state.open.has(e.id);
     reduceAudit(state,e,now);
+    if(e.type!=='closed'||wasOpen)onEvent(e);
   }
   for(const p of state.account.open.values())p.unresolved=true;
   return state;
