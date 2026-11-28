@@ -23,7 +23,7 @@ export function makeReplay(emit,options={}){
     if(e.kind==='end'){ended=true;reason=e.reason;return}
     if(e.kind==='seed'){
       if(typeof e.key!=='string')throw Error('Invalid seed');
-      const old=hunters.get(e.key);if(old?.pos||old?.pending||old?.recovery)old.reset('reseed_with_exposure',e.at);
+      const old=hunters.get(e.key);if(old?.pos||old?.pending||old?.recovery||old?.exitStudies.size)old.reset('reseed_with_exposure',e.at);
       const h=new Hunter(e.key,onEvent,config);
       h.used=new Set(e.used??[]);h.usedZones=e.usedZones??[];
       h.blocked=!!e.blocked||[...account.open.values()].some(p=>p.key===e.key);
