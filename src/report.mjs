@@ -4,12 +4,18 @@ import {createInterface} from 'node:readline';
 import {join} from 'node:path';
 const quality=qualityStats();
 const standalone=Object.create(null),standaloneSeen=new Set();
-const exactWalls={studies:0,missingEvidence:0,states:Object.create(null),transitions:Object.create(null),horizons:Object.create(null)};
+const exactWalls={drainAlerts:Object.create(null),refillToImpulse:{observedRefill:0,followedByImpulse:0,latencySumMs:0,meanLatencyMs:null},studies:0,missingEvidence:0,states:Object.create(null),transitions:Object.create(null),horizons:Object.create(null)};
 function wallOutcome(e){
   if(e.source!=='wall'||e.type!=='standalone_outcome')return;
   const w=e.wallEvidence;
   if(w?.version!=='exact_wall_v1'){exactWalls.missingEvidence++;return}
   exactWalls.studies++;
+  const alert=e.drainAlert;
+  if(['accelerating_drain','refill_weakening','low_visible_reserve'].includes(alert?.state)){
+    const g=exactWalls.drainAlerts[alert.state]??={studies:0,breach:0,reaction:0,neitherObserved:0,latencyCount:0,latencySumMs:0};g.studies++;
+    const after=e.afterDrain;if(after?.type==='breach'||after?.type==='reaction'){g[after.type]++;if(Number.isFinite(after.ms)&&after.ms>=0){g.latencyCount++;g.latencySumMs+=after.ms}}else g.neitherObserved++;
+  }
+  if(e.refillObserved){const g=exactWalls.refillToImpulse;g.observedRefill++;if(Number.isFinite(e.afterRefillImpulse?.ms)&&e.afterRefillImpulse.ms>=0){g.followedByImpulse++;g.latencySumMs+=e.afterRefillImpulse.ms;g.meanLatencyMs=g.latencySumMs/g.followedByImpulse}}
   const states=['insufficient','visible','outside_visible_depth','repeated_refill_proxy','trade_supported_depletion','unexplained_reduction'];
   const state=states.includes(w.state)?w.state:'unknown';
   exactWalls.states[state]=(exactWalls.states[state]??0)+1;
@@ -106,4 +112,5 @@ for(const g of Object.values(postExit))for(const h of Object.values(g.horizons))
 for(const g of Object.values(byImpulse)){g.winRate=g.closed?g.wins/g.closed:null;g.avgNet=g.closed?g.net/g.closed:null}
 for(const g of Object.values(levelCohorts)){g.winRate=g.closed?g.wins/g.closed:null;g.avgNet=g.closed?g.net/g.closed:null;g.meanEstimatedLossPct=g.estimatedSamples?g.estimatedSum/g.estimatedSamples:null;g.meanStopLossEstimationErrorPct=g.stopCompareSamples?g.stopErrorSum/g.stopCompareSamples:null;delete g.estimatedSum;delete g.stopErrorSum}
 for(const g of Object.values(standalone))for(const h of Object.values(g.horizons)){h.meanMovePct=h.observed?h.sumMove/h.observed:null;h.meanPeakPct=h.observed?h.sumPeak/h.observed:null;h.meanWorstPct=h.observed?h.sumWorst/h.observed:null;delete h.sumMove;delete h.sumPeak;delete h.sumWorst}
+for(const g of Object.values(exactWalls.drainAlerts))g.meanLatencyMs=g.latencyCount?g.latencySumMs/g.latencyCount:null;
 console.log(JSON.stringify({counts,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
