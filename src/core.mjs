@@ -183,7 +183,7 @@ export function executableMark(book,p,config){
 }
 export class Hunter{
   constructor(key,emit,config){
-    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null,priceSamples:[],lastPriceBucket:null,tradeSizes:[],sizeBucket:null,sizeBase:0,sizeReady:false});
+    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,recovery:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null,priceSamples:[],lastPriceBucket:null,tradeSizes:[],sizeBucket:null,sizeBase:0,sizeReady:false});
   }
   log(type,data={}){this.emit({type,key:this.key,...data,at:this.eventAt??Date.now()})}
   setLevels(levels,now=Date.now()){
@@ -202,10 +202,17 @@ export class Hunter{
   seen(l,now){return this.used.has(l.id)||this.usedZones.some(z=>z.side===l.side&&now-z.at<86400000&&Math.abs(pct(l.p,z.p))<0.12)}
   consume(l,now){this.used.add(l.id);this.usedZones=this.usedZones.filter(z=>now-z.at<86400000);this.usedZones.push({side:l.side,p:l.p,at:now});this.armed.delete(l.id);this.approaches.delete(l.id)}
   updateBaseline(t,now){const bucket=Math.floor(now/1000);if(this.bucket!==null&&bucket>this.bucket){this.baseline.push(this.bucketUsd);for(let i=1;i<Math.min(60,bucket-this.bucket);i++)this.baseline.push(0);this.baseline=this.baseline.slice(-60);this.bucketUsd=0}this.bucket=bucket;this.bucketUsd+=t.usd}
+  restorePosition(position,now=Date.now()){
+    const p={...position};
+    if(!p.id||!['LONG','SHORT'].includes(p.side)||![p.entry,p.qty,p.remaining,p.entryUsd,p.exitUsd,p.at,p.stop].every(Number.isFinite)||p.entry<=0||p.qty<=0||p.remaining<0||p.remaining>p.qty||p.entryUsd<=0||p.exitUsd<0||p.stop<=0)throw Error('Invalid recovery position');
+    if(p.remaining===0&&p.exitUsd<=0)throw Error('Missing recorded exit proceeds');
+    this.recovery=p;this.blocked=true;this.pending=null;this.pos=null;this.eventAt=now;
+    this.log('recovery_wait',{id:p.id,position:p});
+  }
   reset(reason,now=Date.now()){
     this.eventAt=now;
     this.config.record?.({kind:'reset',key:this.key,at:now,reason});
-    if(this.pos){this.log('unresolved',{reason,position:this.pos});this.blocked=true;this.pos=null}
+    if(this.pos){this.log('unresolved',{reason,position:this.pos});this.blocked=true;if(this.config.recoverPositions)this.recovery={...this.pos};this.pos=null}
     if(this.pending)this.log('order_rejected',{reason,order:this.pending});
     for(const c of this.contacts.values())this.log('contact_aborted',{reason,id:c.id,level:c.level,samples:c.samples});
     this.book=null;this.pending=null;this.contacts.clear();this.trades=[];this.baseline=[];this.bucket=null;this.bucketUsd=0;this.armed.clear();this.approaches.clear();this.lastTrade=null;this.priceSamples=[];this.lastPriceBucket=null;this.tradeSizes=[];this.sizeBucket=null;this.sizeBase=0;this.sizeReady=false;
@@ -215,6 +222,12 @@ export class Hunter{
     this.config.record?.({kind:'book',key:this.key,at:now,book});
     if(!book||Math.abs(now-book.exchangeAt)>2500){this.reset('invalid_or_stale_book',now);return}
     const previous=this.book;this.book=book;
+    if(this.recovery&&this.freshBook(now)){
+      this.pos=this.recovery;this.recovery=null;this.blocked=false;
+      this.log('recovery_resumed',{id:this.pos.id,position:this.pos,gapUnknown:true});
+      this.pending={kind:'exit',due:now+this.config.latency,reason:'recovery_exit'};
+      if(this.pos.remaining<=this.pos.qty*1e-9){this.pending=null;this.closePosition('recovery_exit',this.pos);return}
+    }
     if(this.blocked)return;
     for(const [id,a] of this.approaches)if(now-(a.lastAt??a.at)>30000){this.approaches.delete(id);this.armed.delete(id);this.log('approach_aborted',{levelId:id,reason:'inactive_approach'})}
     for(const c of this.contacts.values()){
@@ -319,6 +332,10 @@ export class Hunter{
       this.pending={kind:'entry',id:c.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:plan.stop,target:plan.target,plan,scenario,levelTf:l.tf??'unknown',levelScore:l.score??null};
     }
   }
+  closePosition(reason,p){
+    const gross=(p.exitUsd-p.entryUsd)*(p.side==='LONG'?1:-1),fees=(p.exitUsd+p.entryUsd)*(p.feeBps??this.config.feeBps)/10000;
+    this.log('closed',{id:p.id,reason,gross,fees,impactUsd:p.impactUsd,net:gross-fees,position:p});this.pos=null;
+  }
   execute(now){
     const o=this.pending;if(!o)return;this.pending=null;
     if(o.kind==='entry'){
@@ -331,15 +348,14 @@ export class Hunter{
       if(o.plan&&(target-o.plan.cost<0.12||target-o.plan.cost<Math.abs(pct(o.stop,fill.avg))+o.plan.cost)){this.log('order_rejected',{reason:'net_room_after_delay',order:o,fill});return}
       const denied=this.config.entryGuard?.(this.key,fill.usd,now);
       if(denied){this.log('order_rejected',{id:o.id,reason:denied,order:o,fill});return}
-      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd};
+      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0};
       this.log('entry',{position:this.pos,order:o,fill,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
     }else if(this.pos){
-      const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',fill=stressFill(sweep(this.book,side,p.remaining),side,this.config.impactBps??0);
+      const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',fill=stressFill(sweep(this.book,side,p.remaining),side,p.impactBps??this.config.impactBps??0);
       p.remaining=Math.max(0,p.remaining-fill.qty);p.exitUsd+=fill.usd;p.impactUsd=(p.impactUsd??0)+fill.impactUsd;
-      this.log('exit_fill',{id:p.id,fill,remaining:p.remaining,reason:o.reason});
+      this.log('exit_fill',{id:p.id,fill,remaining:p.remaining,reason:o.reason,position:{...p}});
       if(p.remaining>p.qty*1e-9){this.pending={...o,due:now+this.config.latency};return}
-      const gross=(p.exitUsd-p.entryUsd)*(p.side==='LONG'?1:-1),fees=(p.exitUsd+p.entryUsd)*this.config.feeBps/10000;
-      this.log('closed',{id:p.id,reason:o.reason,gross,fees,impactUsd:p.impactUsd,net:gross-fees,position:p});this.pos=null;
+      this.closePosition(o.reason,p);
     }
   }
 }
