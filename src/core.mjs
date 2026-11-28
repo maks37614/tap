@@ -471,8 +471,13 @@ export class Hunter{
     this.log('levels',{levels});
   }
   setEligibility(e,now=Date.now()){
+    this.eventAt=now;
+    const previouslyExpired=this.config.marketFilter&&this.eligibility?.allowed===true&&now>=this.eligibility.until;
     this.eligibility=e;this.config.record?.({kind:'eligibility',key:this.key,at:now,eligibility:e});
-    if(!this.marketAllowed(now)){this.armed.clear();this.approaches.clear();for(const c of this.contacts.values())c.invalidated=true}
+    if(previouslyExpired||!this.marketAllowed(now)){
+      this.armed.clear();this.approaches.clear();for(const c of this.contacts.values())c.invalidated=true;
+      if(this.pending?.kind==='entry'){this.log('order_rejected',{id:this.pending.id,reason:'market_filter_interrupted',order:this.pending});this.pending=null}
+    }
   }
   marketAllowed(now){return !this.config.marketFilter||(this.eligibility?.allowed===true&&now<this.eligibility.until)}
   freshBook(now){return this.book&&now>=this.book.at&&now-this.book.at<=1000&&Math.abs(now-this.book.exchangeAt)<=2500}
