@@ -13,8 +13,9 @@ export function makeReplay(emit,options={}){
     if(!started){
       if(e.kind!=='start'||e.schema!==1)throw Error('Unsupported or missing tape header');
       started=true;firstAt=e.at;
-      config={profitProtection:false,adaptiveReaction:false,minQuality:0,notional:100,feeBps:6,impactBps:3,latency:150,...e.metadata?.config,...options,mode,record:undefined,idFactory:()=>String(++id)};
+      config={stopBufferScale:1,maxEstimatedStopLossPct:0,profitProtection:false,adaptiveReaction:false,minQuality:0,notional:100,feeBps:6,impactBps:3,latency:150,...e.metadata?.config,...options,mode,record:undefined,idFactory:()=>String(++id)};
       for(const k of ['notional','feeBps','impactBps','latency'])if(!Number.isFinite(config[k])||config[k]<0||k==='notional'&&config[k]===0)throw Error('Invalid replay '+k);
+      if(!Number.isFinite(config.stopBufferScale)||config.stopBufferScale<.5||config.stopBufferScale>2||!Number.isFinite(config.maxEstimatedStopLossPct)||config.maxEstimatedStopLossPct<0||config.maxEstimatedStopLossPct>5)throw Error('Invalid replay stop settings');
       if(!Number.isFinite(config.minQuality)||config.minQuality<0||config.minQuality>100)throw Error('Invalid replay minQuality');
       risk={startBalance:1000,maxPositions:3,dailyLossPct:2,drawdownPct:5,...e.metadata?.risk,...options.risk,feeBps:config.feeBps,impactBps:config.impactBps};
       for(const k of ['startBalance','maxPositions','dailyLossPct','drawdownPct'])if(!Number.isFinite(risk[k])||risk[k]<=0)throw Error('Invalid replay risk '+k);
@@ -42,6 +43,6 @@ export function makeReplay(emit,options={}){
   return {apply,summary(){
     const open=[...account.open].map(([id,p])=>({id,...p}));
     return {rows,firstAt,lastAt,ended,reason,complete:ended&&reason==='shutdown',mode,symbols:hunters.size,openContacts:[...hunters.values()].reduce((n,h)=>n+h.contacts.size,0),openExitStudies:[...hunters.values()].reduce((n,h)=>n+h.exitStudies.size,0),
-      risk:risk??null,account:mode==='paper'&&risk?accountSnapshot(account,risk,lastAt):null,unmatchedEntries:open,config:config?{profitProtection:config.profitProtection,adaptiveReaction:config.adaptiveReaction,minQuality:config.minQuality,notional:config.notional,feeBps:config.feeBps,impactBps:config.impactBps,latency:config.latency}:null};
+      risk:risk??null,account:mode==='paper'&&risk?accountSnapshot(account,risk,lastAt):null,unmatchedEntries:open,config:config?{stopBufferScale:config.stopBufferScale,maxEstimatedStopLossPct:config.maxEstimatedStopLossPct,profitProtection:config.profitProtection,adaptiveReaction:config.adaptiveReaction,minQuality:config.minQuality,notional:config.notional,feeBps:config.feeBps,impactBps:config.impactBps,latency:config.latency}:null};
   }};
 }
