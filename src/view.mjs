@@ -18,7 +18,7 @@ export function makeView(limit=200){
     }
     if(e.type==='signal')push(signals,{id:e.id,key:e.key,at:e.at,price:e.price,level:e.level,evidence:e.evidence});
     if(e.type==='contact_outcome')for(const [r,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n)&&n>=0)rejections[r]=(rejections[r]??0)+n;
-    if(['order_rejected','feed_disconnect','error','unresolved','recovery_resumed','contact_aborted','tape_error','tape_end','symbol_quarantined'].includes(e.type))push(events,{type:e.type,key:e.key??e.venue,at:e.at,reason:e.reason,id:e.id??e.order?.id});
+    if(['order_rejected','feed_disconnect','error','unresolved','recovery_resumed','contact_aborted','tape_error','tape_end','symbol_quarantined','storage_guard'].includes(e.type))push(events,{type:e.type,key:e.key??e.venue,at:e.at,reason:e.reason,id:e.id??e.order?.id});
   }
   return {apply,chart(id){return charts.get(id)??null},snapshot(){return {trades:trades.slice().reverse(),signals:signals.slice().reverse(),events:events.slice().reverse(),curve:curve.slice(),rejections:{...rejections},scenarios:{...scenarios},qualityBands:quality.snapshot(),stats:{closed,wins,losses,fees,realized,winRate:closed?wins/closed:null,profitFactor:negative?positive/negative:null}}}};
 }
