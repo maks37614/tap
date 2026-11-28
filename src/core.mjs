@@ -37,7 +37,7 @@ export function levelsFrom(candles,now=Date.now()){
 export function normalizeBook(bids,asks,at,exchangeAt){
   const clean=(rows,sign)=>rows.map(([p,q])=>[Number(p),Number(q)]).filter(([p,q])=>Number.isFinite(p)&&Number.isFinite(q)&&p>0&&q>0).sort((a,b)=>sign*(a[0]-b[0]));
   const b=clean(bids,-1),a=clean(asks,1);
-  if(!b.length||!a.length||b[0][0]>=a[0][0])return null;
+  if(!Number.isFinite(at)||!Number.isFinite(exchangeAt)||!b.length||!a.length||b[0][0]>=a[0][0])return null;
   return {bids:b,asks:a,at,exchangeAt,mid:(b[0][0]+a[0][0])/2,spread:pct(a[0][0],b[0][0])};
 }
 export function sweep(book,side,quantity){
@@ -58,27 +58,37 @@ export function depthMetrics(book,level){
 }
 export class Hunter{
   constructor(key,emit,config){
-    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),armed:new Set(),contact:null,pending:null,pos:null,blocked:false,baseline:[],lastTrade:null});
+    Object.assign(this,{key,emit,config,levels:[],book:null,trades:[],used:new Set(),usedZones:[],armed:new Set(),approaches:new Map(),contacts:new Map(),pending:null,pos:null,blocked:false,baseline:[],bucket:null,bucketUsd:0,lastTrade:null});
   }
   log(type,data={}){this.emit({type,key:this.key,at:Date.now(),...data})}
   setLevels(levels){
     this.levels=levels;
+    const active=new Set(levels.map(l=>l.id));
+    for(const id of this.armed)if(!active.has(id))this.armed.delete(id);
+    for(const id of this.approaches.keys())if(!active.has(id))this.approaches.delete(id);
     this.log('levels',{levels});
   }
   freshBook(now){return this.book&&now-this.book.at<=1000&&Math.abs(now-this.book.exchangeAt)<=2500}
   fresh(now){
     return this.freshBook(now)&&this.lastTrade&&now-this.lastTrade.at<=1500&&Math.abs(now-this.lastTrade.exchangeAt)<=2500;
   }
+  seen(l,now){return this.used.has(l.id)||this.usedZones.some(z=>z.side===l.side&&now-z.at<86400000&&Math.abs(pct(l.p,z.p))<0.12)}
+  consume(l,now){this.used.add(l.id);this.usedZones=this.usedZones.filter(z=>now-z.at<86400000);this.usedZones.push({side:l.side,p:l.p,at:now});this.armed.delete(l.id);this.approaches.delete(l.id)}
+  updateBaseline(t,now){const bucket=Math.floor(now/1000);if(this.bucket!==null&&bucket>this.bucket){this.baseline.push(this.bucketUsd);for(let i=1;i<Math.min(60,bucket-this.bucket);i++)this.baseline.push(0);this.baseline=this.baseline.slice(-60);this.bucketUsd=0}this.bucket=bucket;this.bucketUsd+=t.usd}
   reset(reason){
     if(this.pos){this.log('unresolved',{reason,position:this.pos});this.blocked=true;this.pos=null}
     if(this.pending)this.log('order_rejected',{reason,order:this.pending});
-    if(this.contact)this.log('contact_aborted',{reason,id:this.contact.id});
-    this.book=null;this.pending=null;this.contact=null;this.trades=[];this.baseline=[];this.armed.clear();this.lastTrade=null;
+    for(const c of this.contacts.values())this.log('contact_aborted',{reason,id:c.id,level:c.level,samples:c.samples});
+    this.book=null;this.pending=null;this.contacts.clear();this.trades=[];this.baseline=[];this.bucket=null;this.bucketUsd=0;this.armed.clear();this.approaches.clear();this.lastTrade=null;
   }
   onBook(book,now=Date.now()){
     if(!book||Math.abs(now-book.exchangeAt)>2500){this.reset('invalid_or_stale_book');return}
     this.book=book;
     if(this.blocked)return;
+    for(const c of this.contacts.values()){
+      if(now-c.at>60000){this.finishContact(c);continue}
+      const d=depthMetrics(book,c.level);c.minDepth=Math.min(c.minDepth,d.nearUsd);c.maxDepth=Math.max(c.maxDepth,d.nearUsd);c.depthUpdates++;
+    }
     if(this.pending?.kind==='entry'&&now>this.pending.due+1000){this.log('order_rejected',{reason:'execution_timeout',order:this.pending});this.pending=null}
     if(this.pending&&now>=this.pending.due&&(this.pending.kind==='exit'?this.freshBook(now):this.fresh(now)))this.execute(now);
     if(this.pos&&!this.pending&&this.freshBook(now)){
@@ -89,43 +99,63 @@ export class Hunter{
     }
   }
   onTrade(t,now=Date.now()){
-    if(!Number.isFinite(t.p)||!Number.isFinite(t.q)||t.p<=0||t.q<=0||Math.abs(now-t.exchangeAt)>2500)return;
+    if(![t.p,t.q,t.exchangeAt,now].every(Number.isFinite)||t.p<=0||t.q<=0||!['BUY','SELL'].includes(t.side)||Math.abs(now-t.exchangeAt)>2500)return;
     t={...t,at:now,usd:t.p*t.q};this.lastTrade=t;
     this.trades.push(t);while(this.trades.length&&now-this.trades[0].at>1000)this.trades.shift();
+    this.updateBaseline(t,now);
     if(!this.fresh(now)||this.blocked)return;
-    const bucket=Math.floor(now/1000);
-    if(this.bucket!==bucket){this.bucket=bucket;this.baseline.push(this.trades.reduce((s,x)=>s+x.usd,0));if(this.baseline.length>60)this.baseline.shift()}
-    if(this.contact){this.evaluate(t,now);return}
+    for(const c of this.contacts.values())this.evaluate(c,t,now);
     for(const l of this.levels){
-      if(this.used.has(l.id))continue;
+      if(this.seen(l,now))continue;
       const distance=pct(t.p,l.p)*(l.side==='LONG'?1:-1);
-      if(distance>0.4)this.armed.add(l.id);
-      if(distance<-0.25&&this.armed.has(l.id)){this.used.add(l.id);this.log('level_skipped',{level:l,reason:'rapid_through_level',price:t.p})}
+      if(distance>0.4){this.armed.add(l.id);this.approaches.delete(l.id);continue}
+      if(!this.armed.has(l.id))continue;
+      if(distance<-0.25){this.consume(l,now);this.log('level_skipped',{level:l,reason:'rapid_through_level',price:t.p});continue}
+      let ap=this.approaches.get(l.id);
+      if(!ap){ap={at:now,price:t.p,minDistance:distance,depth:depthMetrics(this.book,l),ticks:0};this.approaches.set(l.id,ap);this.log('approach',{level:l,distance,price:t.p,depth:ap.depth})}
+      ap.minDistance=Math.min(ap.minDistance,distance);ap.ticks++;
+      if(distance>0.03)continue;
+      this.consume(l,now);
+      if(this.contacts.size>=32){this.log('level_skipped',{level:l,reason:'contact_capacity',price:t.p});continue}
+      const d=depthMetrics(this.book,l);
+      const c={id:randomUUID(),level:l,at:now,extreme:t.p,startDepth:d,minDepth:d.nearUsd,maxDepth:d.nearUsd,depthUpdates:0,signaled:false,peak:Math.max(0,distance),worst:Math.min(0,distance),samples:{},preFlow:this.flow(l,1000,now),approach:ap,lastAt:now,lastPrice:t.p,rejectionCounts:{}};
+      this.contacts.set(c.id,c);this.log('contact',{...c,price:t.p,spread:this.book.spread});
     }
-    const l=this.levels.find(x=>this.armed.has(x.id)&&!this.used.has(x.id)&&pct(t.p,x.p)*(x.side==='LONG'?1:-1)<=0.03&&pct(t.p,x.p)*(x.side==='LONG'?1:-1)>=-0.25);
-    if(!l)return;
-    this.used.add(l.id);
-    this.contact={id:randomUUID(),level:l,at:now,extreme:t.p,startDepth:depthMetrics(this.book,l),signaled:false,peak:0,worst:0,samples:{},preFlow:this.flow(l,1000,now)};
-    this.log('contact',{...this.contact,price:t.p,spread:this.book.spread});
   }
+  sample(c,age){
+    for(const ms of [100,250,500,1000,2000,3000,5000,10000,30000,60000])if(age>ms&&!(ms in c.samples))c.samples[ms]={observedMs:c.lastAt-c.at,peak:c.peak,worst:c.worst,lastPrice:c.lastPrice};
+  }
+  finishContact(c){this.sample(c,60001);this.log('contact_outcome',{...c,complete:true});this.contacts.delete(c.id)}
   flow(l,ms,now){
     let adverse=0,favorable=0;
     for(const t of this.trades){if(now-t.at>ms)continue;if(t.side===(l.side==='LONG'?'SELL':'BUY'))adverse+=t.usd;else favorable+=t.usd}
     return {adverse,favorable};
   }
-  evaluate(t,now){
-    const c=this.contact,l=c.level,long=l.side==='LONG',age=now-c.at;
+  evaluate(c,t,now){
+    const l=c.level,long=l.side==='LONG',age=now-c.at;
+    this.sample(c,age);
+    if(age>60000){this.finishContact(c);return}
     c.extreme=long?Math.min(c.extreme,t.p):Math.max(c.extreme,t.p);
     const rebound=pct(t.p,c.extreme)*(long?1:-1),move=pct(t.p,l.p)*(long?1:-1);
     c.peak=Math.max(c.peak,move);c.worst=Math.min(c.worst,move);
-    for(const ms of [250,500,1000,2000,3000,5000,10000,30000,60000])if(age>=ms&&!(ms in c.samples))c.samples[ms]={observedMs:age,peak:c.peak,worst:c.worst};
-    if(age>=60000){this.log('contact_outcome',{...c});this.contact=null;return}
-    if(c.signaled||age>3000||age<100||this.pos||this.pending)return;
+    c.lastAt=now;c.lastPrice=t.p;
+    if(c.signaled||age>3000||age<100)return;
     const flow=this.flow(l,250,now),depth=depthMetrics(this.book,l),base=median(this.baseline);
-    const evidence={rebound,move,flow,depth,windows:Object.fromEntries([100,250,500,1000].map(ms=>[ms,this.flow(l,ms,now)])),baseline:base,spread:this.book.spread};
-    if(this.baseline.length<10||c.preFlow.adverse<Math.max(100,base*0.35)||rebound<0.08||move<0||move>0.22||flow.favorable<Math.max(50,flow.adverse*1.2)||depth.nearUsd<c.startDepth.nearUsd*0.8||depth.nearUsd<=0||this.book.spread>0.06||pct(c.extreme,l.p)*(long?1:-1)<-0.25)return;
+    const evidence={rebound,move,flow,depth,windows:Object.fromEntries([100,250,500,1000].map(ms=>[ms,this.flow(l,ms,now)])),baseline:base,spread:this.book.spread,depthUpdates:c.depthUpdates,minDepth:c.minDepth,maxDepth:c.maxDepth};
+    const reasons=[];
+    if(this.baseline.length<10||base<=0)reasons.push('baseline_warmup');
+    if(c.preFlow.adverse<Math.max(100,base*0.35))reasons.push('weak_adverse_flow');
+    if(rebound<0.08||move<0||move>0.22)reasons.push('reaction_price');
+    if(flow.favorable<Math.max(50,flow.adverse*1.2))reasons.push('flow_not_reversed');
+    if(c.depthUpdates<1||depth.nearUsd<c.startDepth.nearUsd*0.8||depth.nearUsd<=0)reasons.push('depth_not_supported');
+    if(this.book.spread>0.06)reasons.push('spread');
+    if(c.worst<-0.25)reasons.push('breakthrough');
+    if(reasons.length){for(const r of reasons)c.rejectionCounts[r]=(c.rejectionCounts[r]??0)+1;return}
     c.signaled=true;this.log('signal',{id:c.id,level:l,price:t.p,evidence});
-    if(this.config.mode==='paper')this.pending={kind:'entry',id:c.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:c.extreme*(long?0.9995:1.0005)};
+    if(this.config.mode==='paper'){
+      if(this.pos||this.pending){this.log('order_rejected',{id:c.id,reason:'symbol_busy'});return}
+      this.pending={kind:'entry',id:c.id,side:l.side,due:now+this.config.latency,signalPrice:t.p,stop:c.extreme*(long?0.9995:1.0005)};
+    }
   }
   execute(now){
     const o=this.pending;if(!o)return;this.pending=null;
