@@ -7,10 +7,15 @@ Standalone research bot, paper only. Existing Scalper is not touched. No private
 npm test
 npm start
 # or
-docker compose up -d --build
+docker compose build
+docker compose run --rm tap npm test
+MODE=observe docker compose up -d
 docker compose logs -f
+# After validating live feed and signals:
+# MODE=paper docker compose up -d --force-recreate
+# docker compose exec -T tap node src/report.mjs
 ```
-Settings: EXCHANGES=binance,bybit; MAX_SYMBOLS=12 (per venue); MIN_VOLUME=10000000 (24h quote turnover); NOTIONAL=100; FEE_BPS=6 (per side, configurable, not verified account tariff); LATENCY_MS=150; MODE=paper (or observe); DATA_DIR=./data. All values are experimental. Public production endpoints, not testnet. Synchronize the host clock with NTP.
+Settings: EXCHANGES=binance,bybit; MAX_SYMBOLS=12 (per venue); MIN_VOLUME=10000000 (24h quote turnover); NOTIONAL=100; FEE_BPS=6 (per side, configurable, not verified account tariff); LATENCY_MS=150; MODE=observe (default; use paper to simulate orders); DATA_DIR=./data. All values are experimental. Public production endpoints, not testnet. Synchronize the host clock with NTP.
 
 Discovery selects liquid USDT perpetuals at process start, independently of HookChart. Levels use only closed 5m/15m/1h/4h/1d candles, confirmed pivots and reaction size. Refresh every 15 minutes. Ranking, rejection and order-flow thresholds are hypotheses, not validated trading rules. First contact is based on a trade after approach from outside the watch band. Public depth is bounded: Binance 20 levels, Bybit 50; visible liquidity is not a guarantee of fills. Binance trades are aggregated. No hidden iceberg identification or true queue modelling.
 
