@@ -439,7 +439,6 @@ export class Hunter{
     this.eventAt=now;
     this.config.record?.({kind:'levels',key:this.key,at:now,levels});
     this.levels=levels;
-    this.usedZones=this.usedZones.filter(z=>now-z.at<86400000);
     const active=new Set(levels.map(l=>l.id));
     for(const id of this.armed)if(!active.has(id))this.armed.delete(id);
     for(const id of this.approaches.keys())if(!active.has(id))this.approaches.delete(id);
