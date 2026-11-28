@@ -139,3 +139,22 @@ test('event timestamps follow replay time rather than wall clock',()=>{
  h.setLevels([],100);h.reset('gap',150);
  assert.equal(events[0].at,100);
 });
+
+test('recovery preserves partial proceeds and closes only on later valid book',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',recoverPositions:true,feeBps:6,latency:150});
+ h.restorePosition({id:'a',side:'LONG',entry:100,qty:2,remaining:1,entryUsd:200,exitUsd:101,at:1000,stop:99},2000);
+ h.onBook(normalizeBook([[98,10]],[[99,10]],2100,2100),2100);
+ assert.equal(h.pending.reason,'recovery_exit');assert.ok(!events.some(e=>e.type==='closed'));
+ h.reset('gap',2150);assert.equal(h.recovery.remaining,1);
+ h.onBook(normalizeBook([[98,10]],[[99,10]],2200,2200),2200);
+ h.onBook(normalizeBook([[98,10]],[[99,10]],2350,2350),2350);
+ const c=events.find(e=>e.type==='closed');assert.ok(c);assert.ok(Math.abs(c.net-(-1-399*.0006))<1e-9);
+ assert.equal(h.pos,null);assert.equal(h.recovery,null);
+});
+test('zero remaining recovery settles recorded fills without inventing more fills',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',recoverPositions:true,feeBps:6,latency:150});
+ h.restorePosition({id:'a',side:'LONG',entry:100,qty:2,remaining:0,entryUsd:200,exitUsd:202,at:1000,stop:99},2000);
+ h.onBook(normalizeBook([[50,10]],[[51,10]],2100,2100),2100);
+ assert.equal(events.filter(e=>e.type==='exit_fill').length,0);
+ assert.ok(Math.abs(events.find(e=>e.type==='closed').net-(2-402*.0006))<1e-9);
+});
