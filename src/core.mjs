@@ -209,9 +209,9 @@ export function signalQuality(level,e,age){
   const components={
     level:25*unit(level.score/100),
     absorption:20*(.45*unit(a.normalizedAdverse/2)+.35*unit(r.refillRatio/.6)+.2*unit(a.depthRetention)),
-    reaction:20*(.5*unit(e.rebound/.16)+.3*unit(1-age/3000)+.2*unit(1-Math.max(0,-e.adverseProgressPct)/.25)),
+    reaction:20*(.5*unit(e.rebound/.16)+.3*unit(1-age/3000)+.2*unit(Number.isFinite(e.adverseProgressPct)?1-Math.max(0,-e.adverseProgressPct)/.25:NaN)),
     flow:15*(.65*unit((f.favorable-f.adverse)/Math.max(1,f.favorable+f.adverse))+.2*Number(g.exhaustion===true)+.15*Number(g.acceleration===true)),
-    liquidity:10*(.5*unit(1-e.spread/.06)+.3*unit(d.wallRatio/5)+.2*unit(a.depthRetention)),
+    liquidity:10*(.5*unit(Number.isFinite(e.spread)?1-e.spread/.06:NaN)+.3*unit(d.wallRatio/5)+.2*unit(a.depthRetention)),
     room:10*(.6*unit(p.netRoom/.6)+.4*unit(p.risk>0&&p.cost>=0?p.netRoom/(p.risk+p.cost)/3:0))
   };
   const penalties={compression:e.pressure?.highRisk?15:0,adverseFlow:g.reversal?15:0,deepBreak:e.scenario==='deep_break'?25:0};
