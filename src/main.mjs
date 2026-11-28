@@ -4,7 +4,7 @@ import {Hunter,levelsFrom} from './core.mjs';
 import {universeRows,history,feed,activityHistory} from './exchanges.mjs';
 import {createBinancePool} from './binance-pool.mjs';
 import {readAuditState,reduceAudit} from './audit.mjs';
-import {minuteActivity,marketEligibility,marketCoverage,MARKET_MIN_VOLUME,MARKET_MIN_AV} from './activity.mjs';
+import {probeMarketBatch,marketCoverage,MARKET_MIN_VOLUME,MARKET_MIN_AV} from './activity.mjs';
 import {entryGuard,accountSnapshot} from './account.mjs';
 import {createTape} from './tape.mjs';
 import {makeView,symbolStatus} from './view.mjs';
@@ -106,15 +106,9 @@ async function launch(v,recoveryOnly=false){
       // Probe EVERY 24h-qualified symbol; batches pace REST rather than limit coverage.
       for(let i=0;i<pool.length;i+=4){
         if(stopping||storageLatch)return;
-        await Promise.all(pool.slice(i,i+4).map(async symbol=>{
-          attempted++;
-          try{
-            const a=minuteActivity(await activityHistory(v,symbol));
-            setGate(symbol,marketEligibility(tickers.get(symbol),a,Date.now()));
-          }catch(e){
-            failed++;setGate(symbol,{allowed:false,reason:'av_probe_failed',until:0});
-          }
-        }));
+        const results=await probeMarketBatch(pool.slice(i,i+4),tickers,symbol=>activityHistory(v,symbol));
+        if(stopping||storageLatch)return;
+        for(const row of results){attempted++;failed+=Number(row.failed);setGate(row.symbol,row.eligibility)}
         if(i+4<pool.length)await new Promise(r=>setTimeout(r,500));
       }
     }catch(e){
