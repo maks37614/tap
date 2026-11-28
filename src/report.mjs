@@ -1,12 +1,15 @@
+import {qualityStats} from './quality-stats.mjs';
 import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {join} from 'node:path';
+const quality=qualityStats();
 const file=process.argv[2]??join(process.env.DATA_DIR??'./data','events.ndjson');
 const counts={},open=new Map(),closed=new Set(),unresolved=new Set(),byVenue={},rejections={},byLevel={},byScenario={},byExit={},contacts=new Map(),signalsById=new Map();let net=0,gross=0,fees=0,wins=0,losses=0,positive=0,negative=0,bad=0,duplicates=0,completeContacts=0,abortedContacts=0;
 for await(const line of createInterface({input:createReadStream(file),crlfDelay:Infinity})){
   if(!line.trim())continue;
   let e;try{e=JSON.parse(line)}catch{bad++;continue}
   if(!e||typeof e.type!=='string'){bad++;continue}
+  quality.apply(e);
   counts[e.type]=(counts[e.type]??0)+1;
   if(e.type==='contact'&&e.id){const tf=e.level?.tf??'unknown';contacts.set(e.id,tf);const g=byLevel[tf]??={contacts:0,signals:0,closed:0,net:0,outcomes:0};g.contacts++}
   if(e.type==='signal'){
@@ -42,4 +45,4 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
   }
 }
 for(const g of Object.values(byScenario)){g.winRate=g.closed?g.wins/g.closed:null;g.profitFactor=g.negative?g.positive/g.negative:null;g.avgPeakNetPct=g.netExcursionSamples?g.peakNetPctSum/g.netExcursionSamples:null;g.avgWorstNetPct=g.netExcursionSamples?g.worstNetPctSum/g.netExcursionSamples:null}
-console.log(JSON.stringify({counts,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,byLevel,byScenario,byExit,byVenue,unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
+console.log(JSON.stringify({counts,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
