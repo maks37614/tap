@@ -1,27 +1,37 @@
 # TAP — First Reaction Hunter
 
-Standalone research bot, paper only. Existing Scalper is not touched. No private API keys or live order endpoints.
+Standalone research bot, observe/paper only. No exchange API credentials or live order endpoints. Existing Scalper and h00k are not modified.
 
-## Run (Node 22+)
+## Current setup (0.41.0)
+
+Binance USDⓈ-M USDT perpetuals only for new setups, inclusive 24h quote turnover ≥ 100M USDT and AV 1m ≥ 100K USDT (mean of six contiguous completed one-minute candles). No symbol count limit. Public streams are sharded; coverage, delays and resource use must be measured on the deployment host. Historical release notes below describe earlier behavior, not current settings.
+
+On an existing Docker Compose v2 server, clone into a dedicated directory. Verify NTP and free disk first. No need for host Node.js; image includes Node 22.
+
 ```sh
-npm test
-npm start
-# or
+git clone https://github.com/maks37614/tap.git
+cd tap
+# On first installation only:
+umask 077
+printf 'MODE=observe\nDASHBOARD=1\nDASHBOARD_PORT=8787\nDASHBOARD_TOKEN=%s\nRECORD_TAPE=0\n' "$(openssl rand -hex 24)" > .env
+docker compose config --quiet
 docker compose build
-docker compose run --rm tap npm test
-MODE=observe docker compose up -d
-docker compose logs -f
-# After validating live feed and signals:
-# MODE=paper docker compose up -d --force-recreate
-# docker compose exec -T tap node src/report.mjs
+docker compose run --rm --no-deps tap npm test
+docker compose run --rm --no-deps tap npm run preflight
+docker compose up -d
+docker compose ps
+docker compose logs --tail=80 tap
 ```
-Settings: EXCHANGES=binance,bybit; MAX_SYMBOLS=12 (per venue); MIN_VOLUME=10000000 (24h quote turnover); NOTIONAL=100; FEE_BPS=6 (per side, configurable, not verified account tariff); LATENCY_MS=150; MODE=observe (default; use paper to simulate orders); DATA_DIR=./data. All values are experimental. Public production endpoints, not testnet. Synchronize the host clock with NTP.
 
-Discovery reranks liquid USDT perpetuals by 24h quote turnover every SCAN_SECONDS (default 120), independently of HookChart. It retains a rank buffer, rotates at most two idle instruments per venue per scan, and preserves active contacts and positions with separate symbol feeds. It now probes closed one-minute quote turnover across a rotating eligible pool, ranking six-minute average and last-minute spike. ACTIVITY_PROBES defaults to 30 per scan; MIN_AV1M defaults to zero (no hard floor). This is not a simultaneous full-market or live rolling-60-second scan. Levels use only closed 5m/15m/1h/4h/1d candles, confirmed pivots and reaction size. Refresh every 15 minutes. Completed London (08:00–16:30 local) and New York (09:30–16:00 local) research session highs/lows use 600 five-minute candles, timezone-aware DST, and reject incomplete sessions. Sessions are time windows, not a holiday calendar. Ranking, rejection and order-flow thresholds are hypotheses, not validated trading rules. First contact is based on a trade after approach from outside the watch band. Public depth is bounded: Binance 20 levels, Bybit 50; visible liquidity is not a guarantee of fills. Binance trades are aggregated. No hidden iceberg identification or true queue modelling.
+If tests or preflight fail, diagnose before starting. The preflight uses public REST, time offset, execution filters and two public WebSocket channels for BTCUSDT; it does not place orders or prove full market coverage. Dashboard binds host loopback only. Use SSH port forwarding (local 8787 to server 127.0.0.1:8787), then open http://127.0.0.1:8787 with username tap and password DASHBOARD_TOKEN from .env. Never expose the dashboard directly to the internet. If the host port is occupied, change DASHBOARD_PORT in .env. Do not overwrite an existing .env.
 
-Audit: data/events.ndjson, append-only. Observe mode records watched approaches, independent contacts (up to 32 concurrent per symbol), rapid breakthroughs, rejection counts, and causal reaction horizons without simulated orders. It cannot observe every market or every event during disconnected periods. Paper mode simulates delayed market entries/exits at future visible depth, with fees and spread already embedded in prices. Entry is full-or-reject; exit can be partial. No fabricated prices on missing data. A position interrupted by feed loss remains unresolved in the audit; no further trading on that symbol until review. Startup audit replay quarantines symbols with unmatched entries and restores consumed level IDs/zones from the preceding 24 hours. An invalid audit blocks paper startup. There is no automatic reconciliation or operator release yet. Do not interpret closed-trade PnL alone as full account equity. No funding or exchange quantity-step validation yet. No actual exchange fills, no profitability claim, no live deployment validated.
+Audit and tapes persist in named volume tap_data (Compose project prefixed). Never use docker compose down -v unless intentionally deleting all research history. Observe logs research signals without simulated fills; paper mode simulates trades only. Experimental switches default off; do not enable all at once. Keep START_BALANCE consistent for an existing paper audit. Default disk guards: free 512MB, audit 512MB, total tapes 1024MB. Tape recording is off by default. Docker stdout rotation is separate from audit retention.
 
-Initial scope: futures only, bounded rotating universe, no web dashboard, session levels supported. Next: full-market live activity, full durable position recovery, calibrated market-impact model and live data validation. Keep observe/paper independent of existing Scalper.
+For updates: in the same checkout run git pull --ff-only origin main, docker compose build, docker compose run --rm --no-deps tap npm test, and only after success docker compose up -d. Review unmatched paper exposure before restarting a paper process. Full native integration and live preflight are not verified by isolated JS fixtures.
+
+## 0.41.0 deployment preparation
+
+Added public REST/clock and BTCUSDT depth/trade preflight, bounded Docker stdout logs (10 MB × 3), 30s shutdown grace period, and .dockerignore for local audit data and secrets. Two mocked preflight fixtures passed (successful sample and bad clock rejection). No live preflight, native npm test or Docker execution on the VPS performed here.
 
 ## 0.2.0 checks
 13 deterministic unit scenarios were evaluated in an isolated JavaScript runtime with a lightweight assertion harness. Full Node test runner, Docker integration and live exchange connectivity remain unverified. No VPS deployment. Recorded fill evidence includes consumed depth prices/quantities and exchange timestamp. Reaction horizon samples do not incorporate later observed trades; last observed trade time is reported. Bybit snapshot resets and duplicate trade IDs are handled conservatively. Rejection evaluation counts are not counts of distinct missed trades.
