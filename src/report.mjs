@@ -41,6 +41,17 @@ function levelGroups(l){
   return keys.map(k=>levelCohorts[k]??={contacts:0,signals:0,entries:0,closed:0,wins:0,stops:0,net:0,fees:0,estimatedSamples:0,estimatedSum:0,stopCompareSamples:0,stopErrorSum:0});
 }
 const fromLevel=l=>({tf:l?.tf,session:l?.session,round:l?.round?.near,confluence:Array.isArray(l?.sources)?l.sources.length>1:undefined,historyCoverage:l?.historyReview?.coverage});
+const corridorMotion={studies:0,aborted:0,clearances:0,transitions:Object.create(null),byClearance:Object.create(null)},corridorSeen=new Set();
+function corridorOutcome(e){
+ const x=e.corridorMotion;if(!e.id||corridorSeen.has(e.id)||x?.version!=='corridor_motion_v1')return;
+ corridorSeen.add(e.id);corridorMotion.studies++;
+ if(x.aborted){corridorMotion.aborted++;return}
+ for(const k of ['unknown','redistribution_proxy','trade_supported_clearance','unexplained_clearance','wall_reduction','new_obstacle','unchanged'])if(Number.isSafeInteger(x.transitions?.[k])&&x.transitions[k]>0)corridorMotion.transitions[k]=(corridorMotion.transitions[k]??0)+1;
+ const state=x.firstClearance?.state;
+ if(!['trade_supported_clearance','unexplained_clearance'].includes(state))return;
+ corridorMotion.clearances++;const g=corridorMotion.byClearance[state]??={studies:0,favorable:0,adverse:0,neitherObserved:0,latencySumMs:0,latencyCount:0};
+ g.studies++;const a=x.afterClearance;if(a?.type==='favorable'||a?.type==='adverse'){g[a.type]++;if(Number.isFinite(a.ms)&&a.ms>=0){g.latencySumMs+=a.ms;g.latencyCount++}}else g.neitherObserved++;
+}
 const byOpposingDepth=Object.create(null),opposingSignals=new Set();
 function opposingGroup(evidence){
   const state=['observed_obstacle','unknown','no_observed_obstacle'].includes(evidence?.state)?evidence.state:'legacy_missing';
@@ -79,7 +90,7 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
       g.signals++;
     }
   }
-  if(e.type==='contact_outcome'){completeContacts++;if(contacts.has(e.id))byLevel[contacts.get(e.id)].outcomes++;for(const [r,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n))rejections[r]=(rejections[r]??0)+n}
+  if(e.type==='contact_outcome'){corridorOutcome(e);completeContacts++;if(contacts.has(e.id))byLevel[contacts.get(e.id)].outcomes++;for(const [r,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n))rejections[r]=(rejections[r]??0)+n}
   if(e.type==='contact_aborted')abortedContacts++;
   if(e.type==='standalone_contact')standaloneGroup(e.source).contacts++;
   if(e.type==='standalone_outcome'||e.type==='standalone_aborted')standaloneOutcome(e);
@@ -122,4 +133,4 @@ for(const g of Object.values(byImpulse)){g.winRate=g.closed?g.wins/g.closed:null
 for(const g of Object.values(levelCohorts)){g.winRate=g.closed?g.wins/g.closed:null;g.avgNet=g.closed?g.net/g.closed:null;g.meanEstimatedLossPct=g.estimatedSamples?g.estimatedSum/g.estimatedSamples:null;g.meanStopLossEstimationErrorPct=g.stopCompareSamples?g.stopErrorSum/g.stopCompareSamples:null;delete g.estimatedSum;delete g.stopErrorSum}
 for(const g of Object.values(standalone))for(const h of Object.values(g.horizons)){h.meanMovePct=h.observed?h.sumMove/h.observed:null;h.meanPeakPct=h.observed?h.sumPeak/h.observed:null;h.meanWorstPct=h.observed?h.sumWorst/h.observed:null;delete h.sumMove;delete h.sumPeak;delete h.sumWorst}
 for(const g of Object.values(exactWalls.drainAlerts))g.meanLatencyMs=g.latencyCount?g.latencySumMs/g.latencyCount:null;
-console.log(JSON.stringify({counts,byOpposingDepth,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
+console.log(JSON.stringify({counts,corridorMotion,byOpposingDepth,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
