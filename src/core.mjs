@@ -430,7 +430,8 @@ export function sizeByRisk(book,order,config,budget){
 }
 export function executableMark(book,p,config){
   const side=p.side==='LONG'?'SELL':'BUY',dir=p.side==='LONG'?1:-1;
-  const fill=stressFill(sweep(book,side,p.remaining),side,p.impactBps??config.impactBps??0);
+  const raw=p.exitLiquidity?exitLiquiditySweep(book,side,p.remaining,p.exitLiquidity).fill:sweep(book,side,p.remaining);
+  const fill=stressFill(raw,side,p.impactBps??config.impactBps??0);
   if(fill.qty<p.remaining*(1-1e-9)||!fill.avg)return null;
   const exitUsd=p.exitUsd+fill.usd,fees=(p.entryUsd+exitUsd)*(p.feeBps??config.feeBps??0)/10000;
   return {price:fill.avg,netUsd:dir*(exitUsd-p.entryUsd)-fees,netPct:100*(dir*(exitUsd-p.entryUsd)-fees)/p.entryUsd,fill};
