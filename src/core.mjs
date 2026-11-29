@@ -217,36 +217,37 @@ export function opposingDepthEvidence(book,side,price,plan,walls,now,favorableUs
 export function corridorChange(previous,next,side,anchor,end,threshold,prints){
   const dir=side==='LONG'?1:-1,key=dir===1?'asks':'bids';
   const m=matchDepthInterval(prints,previous,next);
-  const empty={state:'unknown',removedUsd:0,matchedUsd:0,unexplainedUsd:0,addedUsd:0,unknownUsd:m.unknownUsd+m.matchedWindowUsd,lateUsd:m.lateUsd,carry:m.carry,cleared:false};
+  const empty={state:'unknown',removedUsd:0,matchedUsd:0,unexplainedUsd:0,addedUsd:0,unknownDepthUsd:0,unknownTradeUsd:m.unknownUsd+m.matchedWindowUsd,lateUsd:m.lateUsd,carry:m.carry,cleared:false};
   if(!m.valid||!previous[key]?.length||!next[key]?.length)return empty;
   const a=previous[key],b=next[key],inBand=p=>dir*(p-anchor)>=0&&dir*(end-p)>=0;
   const inside=(rows,p)=>p>=Math.min(rows[0][0],rows.at(-1)[0])&&p<=Math.max(rows[0][0],rows.at(-1)[0]);
   const before=new Map(a),after=new Map(b);
   const oldWalls=a.filter(([p,q])=>inBand(p)&&p*q>=threshold);
   const newWalls=b.filter(([p,q])=>inBand(p)&&p*q>=threshold);
-  let removedUsd=0,matchedUsd=0,unexplainedUsd=0,addedUsd=0,unknownUsd=0,unknownOld=0,removedWalls=0,addedWalls=0;
+  let removedUsd=0,matchedUsd=0,unexplainedUsd=0,addedUsd=0,unknownDepthUsd=0,unknownOld=0,unknownNew=0,removedWalls=0,addedWalls=0;
   for(const [p,q] of oldWalls){
-    if(!inside(b,p)){unknownUsd+=p*q;unknownOld++;continue}
+    if(!inside(b,p)){unknownDepthUsd+=p*q;unknownOld++;continue}
     const cur=after.get(p)??0,loss=Math.max(0,q-cur)*p,matched=Math.min(loss,(m.traded.get(p)??0)*p);
     removedUsd+=loss;matchedUsd+=matched;unexplainedUsd+=loss-matched;
     if(cur*p<threshold&&loss>=q*p*.5)removedWalls++;
   }
   for(const [p,q] of newWalls){
-    if(!inside(a,p)){unknownUsd+=p*q;continue}
+    if(!inside(a,p)){unknownDepthUsd+=p*q;unknownNew++;continue}
     const old=before.get(p)??0;
     if(old*p<threshold&&(q-old)*p>=q*p*.5){addedUsd+=(q-old)*p;addedWalls++}
   }
   // Best quote can pass a prior wall, but its disappearance is then unobservable.
   const coverage=dir*(b.at(-1)[0]-end)>=0;
   const cleared=oldWalls.length>0&&removedWalls===oldWalls.length&&!unknownOld&&newWalls.length===0&&coverage;
-  const state=unknownOld?'unknown':removedWalls&&addedWalls?'redistribution_proxy':cleared?(matchedUsd>=removedUsd*.5?'trade_supported_clearance':'unexplained_clearance'):removedWalls?'wall_reduction':addedWalls?'new_obstacle':'unchanged';
-  return {state,removedUsd,matchedUsd,unexplainedUsd,addedUsd,unknownUsd,lateUsd:m.lateUsd,carry:m.carry,cleared,coverage,oldWallCount:oldWalls.length,newWallCount:newWalls.length};
+  const state=unknownOld||unknownNew?'unknown':removedWalls&&addedWalls?'redistribution_proxy':cleared?(matchedUsd>=removedUsd*.5?'trade_supported_clearance':'unexplained_clearance'):removedWalls?'wall_reduction':addedWalls?'new_obstacle':'unchanged';
+  return {state,removedUsd,matchedUsd,unexplainedUsd,addedUsd,unknownDepthUsd,unknownTradeUsd:0,lateUsd:m.lateUsd,carry:m.carry,cleared,coverage,oldWallCount:oldWalls.length,newWallCount:newWalls.length};
 }
 export class CorridorStudy{
   constructor(side,anchor,end,threshold,book,at){
-    Object.assign(this,{side,anchor,end,threshold,previous:book,at,prints:[],transitions:{},firstClearance:null,afterClearance:null,overflowUsd:0,unknownUsd:0,lateUsd:0,removedUsd:0,matchedUsd:0,unexplainedUsd:0,addedUsd:0,lastState:null});
+    Object.assign(this,{side,anchor,end,threshold,previous:book,at,prints:[],transitions:{},firstClearance:null,afterClearance:null,overflowUsd:0,unknownDepthUsd:0,unknownTradeUsd:0,lateUsd:0,removedUsd:0,matchedUsd:0,unexplainedUsd:0,addedUsd:0,lastState:null});
   }
   trade(t,now){
+    if(this.aborted)return;
     const dir=this.side==='LONG'?1:-1;
     if(this.firstClearance&&now>this.firstClearance.at&&!this.afterClearance){
       const move=dir*pct(t.p,this.firstClearance.price);
@@ -256,13 +257,14 @@ export class CorridorStudy{
     if(this.prints.length<4096)this.prints.push({p:t.p,q:t.q,exchangeAt:t.exchangeAt});else this.overflowUsd+=t.p*t.q;
   }
   book(book,now,lastTrade){
+    if(this.aborted)return;
     const x=corridorChange(this.previous,book,this.side,this.anchor,this.end,this.threshold,this.prints);
     this.previous=book;this.prints=x.carry;
-    for(const k of ['unknownUsd','lateUsd','removedUsd','matchedUsd','unexplainedUsd','addedUsd'])this[k]+=x[k];
+    for(const k of ['unknownDepthUsd','unknownTradeUsd','lateUsd','removedUsd','matchedUsd','unexplainedUsd','addedUsd'])this[k]+=x[k];
     if(x.state!==this.lastState){this.transitions[x.state]=(this.transitions[x.state]??0)+1;this.lastState=x.state}
     if(x.cleared&&!this.firstClearance&&lastTrade&&now>=lastTrade.at&&now-lastTrade.at<=500)this.firstClearance={at:now,price:lastTrade.p,state:x.state};
   }
-  snapshot(){return {version:'corridor_motion_v1',anchor:this.anchor,end:this.end,threshold:this.threshold,state:this.lastState,transitions:{...this.transitions},firstClearance:this.firstClearance,afterClearance:this.afterClearance,removedUsd:this.removedUsd,matchedUsd:this.matchedUsd,unexplainedUsd:this.unexplainedUsd,addedUsd:this.addedUsd,unknownUsd:this.unknownUsd,lateUsd:this.lateUsd,overflowUsd:this.overflowUsd,pendingUsd:this.prints.reduce((n,t)=>n+t.p*t.q,0)}}
+  snapshot(){return {version:'corridor_motion_v1',anchor:this.anchor,end:this.end,threshold:this.threshold,state:this.lastState,transitions:{...this.transitions},firstClearance:this.firstClearance,afterClearance:this.afterClearance,removedUsd:this.removedUsd,matchedUsd:this.matchedUsd,unexplainedUsd:this.unexplainedUsd,addedUsd:this.addedUsd,unknownDepthUsd:this.unknownDepthUsd,unknownTradeUsd:this.unknownTradeUsd,lateUsd:this.lateUsd,overflowUsd:this.overflowUsd,pendingUsd:this.prints.reduce((n,t)=>n+t.p*t.q,0),aborted:this.aborted??null}}
 }
 // Approach excursions are recorded only from received trades, never from a future candle.
 export function updateApproach(a,d,now){
@@ -686,6 +688,7 @@ export class Hunter{
     this.eligibility=e;this.config.record?.({kind:'eligibility',key:this.key,at:now,eligibility:e});
     if(previouslyExpired||!this.marketAllowed(now)){
       this.standalone.abort('market_filter',now);
+      for(const c of this.contacts.values())if(c.corridorStudy&&now-c.corridorStudy.at<=10000)c.corridorStudy.aborted='market_filter';
       this.armed.clear();this.approaches.clear();for(const c of this.contacts.values())c.invalidated=true;
       if(this.pending?.kind==='entry'){this.log('order_rejected',{id:this.pending.id,reason:'market_filter_interrupted',order:this.pending});this.pending=null}
     }
@@ -742,7 +745,7 @@ export class Hunter{
     for(const [id,a] of this.approaches)if(now-(a.lastAt??a.at)>30000){this.approaches.delete(id);this.armed.delete(id);this.log('approach_aborted',{levelId:id,reason:'inactive_approach'})}
     for(const c of this.contacts.values()){
       if(now-c.at>60000){this.finishContact(c);continue}
-      if(c.corridorStudy&&now-c.corridorStudy.at<=10000&&this.marketAllowed(now))c.corridorStudy.book(book,now,this.lastTrade);
+      if(c.corridorStudy&&now-c.corridorStudy.at<=10000){if(!this.marketAllowed(now)||this.config.researchAllowed?.()===false)c.corridorStudy.aborted='research_not_allowed';else if(this.freshBook(now))c.corridorStudy.book(book,now,this.lastTrade)}
       const d=depthMetrics(book,c.level);c.minDepth=Math.min(c.minDepth,d.nearUsd);c.maxDepth=Math.max(c.maxDepth,d.nearUsd);c.depthUpdates++;
       if(c.depthAdverse>0&&now-c.lastDepthAt<=500&&d.nearUsd>=c.lastDepth*0.9&&c.lastDepth>0){c.replenishProxy+=Math.min(c.depthAdverse,d.nearUsd);c.replenishEvents++}
       const matched=matchDepthInterval(c.depthPrints,previous,book);
@@ -837,7 +840,7 @@ export class Hunter{
     const rebound=pct(t.p,c.extreme)*(long?1:-1),move=pct(t.p,l.p)*(long?1:-1);
     c.peak=Math.max(c.peak,move);c.worst=Math.min(c.worst,move);
     c.lastAt=now;c.lastPrice=t.p;c.tradeCount++;
-    if(c.corridorStudy&&now-c.corridorStudy.at<=10000&&this.marketAllowed(now))c.corridorStudy.trade(t,now);
+    if(c.corridorStudy&&now-c.corridorStudy.at<=10000){if(!this.marketAllowed(now)||this.config.researchAllowed?.()===false||!this.fresh(now))c.corridorStudy.aborted='research_or_feed_interrupted';else c.corridorStudy.trade(t,now)}
     if(t.side===(long?'SELL':'BUY')){c.postAdverse+=t.usd;if(t.anomalous)c.largeAdverse+=t.usd;if(Math.abs(move)<=0.15){c.depthAdverse+=t.usd;c.nearAdverseUsd+=t.usd;if(c.depthPrints.length<4096)c.depthPrints.push({p:t.p,q:t.q,exchangeAt:t.exchangeAt});else c.depthAttribution.overflowUsd+=t.usd}}else {c.postFavorable+=t.usd;if(t.anomalous)c.largeFavorable+=t.usd}
     if(c.signaled&&this.pending?.kind==='entry'&&this.pending.id===c.id&&this.pending.entryTiming?.mode==='impulse'&&move<0){c.invalidated=true;this.log('order_rejected',{id:c.id,reason:'lost_reclaim_during_impulse_delay',order:this.pending});this.pending=null}
     if(c.signaled||c.invalidated||age>c.profile.maxWindowMs||age<100||!this.marketAllowed(now)||this.config.researchAllowed?.()===false)return;
