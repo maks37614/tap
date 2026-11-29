@@ -4,7 +4,7 @@ import {Hunter,levelsFrom} from './core.mjs';
 import {universeRows,history,feed,activityHistory} from './exchanges.mjs';
 import {createBinancePool} from './binance-pool.mjs';
 import {readAuditState,reduceAudit,pruneConsumed} from './audit.mjs';
-import {probeMarketBatch,marketCoverage,MARKET_MIN_VOLUME,MARKET_MIN_AV} from './activity.mjs';
+import {probeMarketBatch,marketCoverage,coverageSnapshot,MARKET_MIN_VOLUME,MARKET_MIN_AV} from './activity.mjs';
 import {entryGuard,accountSnapshot,markExposure,observeEquity,sizingBudget} from './account.mjs';
 import {createTape} from './tape.mjs';
 import {makeView,symbolStatus} from './view.mjs';
@@ -24,7 +24,7 @@ const auditFile=join(dir,'events.ndjson');
 const mb=1048576,storagePolicy={minFreeBytes:num('MIN_FREE_MB',512,64,1e7)*mb,maxAuditBytes:num('MAX_AUDIT_MB',512,1,1e7)*mb,maxTapeBytes:num('MAX_TOTAL_TAPE_MB',1024,1,1e7)*mb};
 function readStorage(){try{const usage=inspectDisk(dir);return {...usage,...diskDecision(usage,storagePolicy)}}catch(e){return {researchBlocked:true,tapeBlocked:true,reason:'disk_unknown',tapeReason:'disk_unknown',tapeRemaining:0}}}
 let storage=readStorage(),storageLatch=storage.researchBlocked;
-const view=makeView(),liveHunters=new Map(),marketScans=new Map();
+const view=makeView(),liveHunters=new Map(),marketScans=new Map(),marketCoverageReaders=new Map();
 const prior=await readAuditState(auditFile,Date.now(),view.apply);
 if((prior.invalid||prior.account.invalid)&&config.mode==='paper')throw Error('Audit/account invalid; review before paper trading');
 const blockedKeys=new Set([...prior.open.values()].map(x=>x.key));
@@ -64,7 +64,7 @@ if(env.DASHBOARD!=='0'){
   const server=serveDashboard({host:env.DASHBOARD_HOST??'127.0.0.1',port:Math.floor(num('DASHBOARD_PORT',8787,1,65535)),token:env.DASHBOARD_TOKEN??'',chart:id=>view.chart(id),snapshot:()=>{
     const now=Date.now();return {at:now,mode:config.mode,startBalance:risk.startBalance,account:accountSnapshot(prior.account,risk,now),auditInvalid:prior.invalid+prior.account.invalid,
       symbols:[...liveHunters.values()].map(h=>symbolStatus(h,now)).sort((a,b)=>a.key.localeCompare(b.key)),
-      positions:[...prior.open].map(([id,row])=>{const {chart,...position}=row.position;return {key:row.key,position,unresolved:prior.account.open.get(id)?.unresolved??true}}),market:[...marketScans.values()].map(m=>({...m,loadedNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)).length,liveNow:[...liveHunters.values()].filter(h=>h.key.startsWith(m.venue+':')&&h.marketAllowed(now)&&h.fresh(now)&&!h.blocked).length})),view:view.snapshot(),diagnostics:{...diag.snapshot(),binance:binancePool.stats(),retained:{tradePrints:[...liveHunters.values()].reduce((n,h)=>n+h.trades.length,0),activeContacts:[...liveHunters.values()].reduce((n,h)=>n+h.contacts.size,0),standaloneStudies:[...liveHunters.values()].reduce((n,h)=>n+h.standalone.active.size,0),consumedIds:[...liveHunters.values()].reduce((n,h)=>n+h.used.size,0),auditLevelIds:[...prior.consumed.values()].reduce((n,m)=>n+m.size,0),closedLedgerIds:prior.account.closed.size}},storage:{...storage,latched:storageLatch}};
+      positions:[...prior.open].map(([id,row])=>{const {chart,...position}=row.position;return {key:row.key,position,unresolved:prior.account.open.get(id)?.unresolved??true}}),market:[...marketCoverageReaders].map(([venue,read])=>({...marketScans.get(venue),venue,...read(now)})),view:view.snapshot(),diagnostics:{...diag.snapshot(),binance:binancePool.stats(),retained:{tradePrints:[...liveHunters.values()].reduce((n,h)=>n+h.trades.length,0),activeContacts:[...liveHunters.values()].reduce((n,h)=>n+h.contacts.size,0),standaloneStudies:[...liveHunters.values()].reduce((n,h)=>n+h.standalone.active.size,0),consumedIds:[...liveHunters.values()].reduce((n,h)=>n+h.used.size,0),auditLevelIds:[...prior.consumed.values()].reduce((n,m)=>n+m.size,0),closedLedgerIds:prior.account.closed.size}},storage:{...storage,latched:storageLatch}};
   },onError:e=>emit({type:'error',key:'dashboard',at:Date.now(),reason:e.message})});
   stops.push(()=>{server.close();server.closeAllConnections()});
 }
@@ -72,6 +72,7 @@ refreshers.push(setInterval(()=>{const now=Date.now();pruneConsumed(prior,now);e
 async function launch(v,recoveryOnly=false){
   const hunters=new Map(),feeds=new Map(),loaded=new Map(),eligibility=new Map(),tickers=new Map(),retryHistory=new Map();
   let scanning=false,reconciling=false,pool=[];
+  marketCoverageReaders.set(v,now=>({...coverageSnapshot(pool,eligibility,hunters,now),scanning,reconciling}));
   const idle=h=>!h.pos&&!h.recovery&&!h.pending&&!h.contacts.size&&!h.exitStudies.size&&!h.standalone.active.size;
   function setGate(symbol,e,now=Date.now()){
     eligibility.set(symbol,e);hunters.get(symbol)?.setEligibility(e,now);
