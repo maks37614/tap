@@ -72,6 +72,17 @@ function entryOutcome(e){
  for(const [reason,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n)&&n>0)entryDiagnostics.blockedContactsByReason[reason]=(entryDiagnostics.blockedContactsByReason[reason]??0)+1;
  if(Array.isArray(e.lastRejectionReasons))for(const reason of new Set(e.lastRejectionReasons))if(typeof reason==='string')entryDiagnostics.finalBlockers[reason]=(entryDiagnostics.finalBlockers[reason]??0)+1;
 }
+const exitExecution=Object.create(null);
+function recordExitExecution(e){
+ const x=e.position?.exitExecution,d=e.position?.exitDecision;
+ const reason=e.reason??'unknown',g=exitExecution[reason]??={closed:0,missing:0,interrupted:0,comparable:0,partialFills:0,negativeDrift:0,netDeltaSumPct:0,firstFillSamples:0,firstFillSumMs:0,finalFillSamples:0,finalFillSumMs:0};
+ g.closed++;if(!x||!d){g.missing++;return}
+ if(x.interrupted){g.interrupted++;return}
+ if(x.fillCount>1)g.partialFills++;
+ if(Number.isFinite(x.decisionToFirstFillMs)&&x.decisionToFirstFillMs>=0){g.firstFillSamples++;g.firstFillSumMs+=x.decisionToFirstFillMs}
+ if(Number.isFinite(x.decisionToFinalFillMs)&&x.decisionToFinalFillMs>=0){g.finalFillSamples++;g.finalFillSumMs+=x.decisionToFinalFillMs}
+ if(x.comparable&&Number.isFinite(x.netDeltaPct)){g.comparable++;g.netDeltaSumPct+=x.netDeltaPct;g.negativeDrift+=Number(x.netDeltaPct<0)}
+}
 const byFlowEfficiency=Object.create(null),efficiencySignals=new Set();
 const efficiencyStates=['adverse_effective','sustained_inefficiency','favorable_exhaustion','favorable_effective','insufficient','neutral'];
 function efficiencyGroup(evidence){
@@ -135,7 +146,7 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
     if(!e.id||![e.net,e.gross,e.fees].every(Number.isFinite)){bad++;continue}
     if(closed.has(e.id)){duplicates++;continue}
     if(!open.has(e.id)){bad++;continue}
-    const entry=open.get(e.id);
+    const entry=open.get(e.id);recordExitExecution(e);
     for(const g of levelGroups(entry.position.levelContext??{tf:entry.position.levelTf})){g.closed++;g.wins+=Number(e.net>0);g.net+=e.net;g.fees+=e.fees;if(e.reason==='stop'){g.stops++;const x=entry.position.stopRisk;if(x?.available&&Number.isFinite(x.estimatedLossPct)&&entry.position.entryUsd>0){g.stopCompareSamples++;g.stopErrorSum+=-100*e.net/entry.position.entryUsd-x.estimatedLossPct}}}
     const og=opposingGroup(entry.position.signalOpposingDepth);og.closed++;og.wins+=Number(e.net>0);og.net+=e.net;og.fees+=e.fees;
     const fg=efficiencyGroup(entry.position.entryFlowEfficiency);fg.closed++;fg.wins+=Number(e.net>0);fg.net+=e.net;fg.fees+=e.fees;fg.efficiencyExits+=Number(e.reason==='flow_efficiency_fade');for(const k of efficiencyStates)if(Number.isSafeInteger(e.position?.flowEfficiencyTransitions?.[k])&&e.position.flowEfficiencyTransitions[k]>0)fg.observedTransitions[k]=(fg.observedTransitions[k]??0)+1;
@@ -162,4 +173,5 @@ for(const g of Object.values(standalone))for(const h of Object.values(g.horizons
 for(const g of Object.values(exactWalls.drainAlerts))g.meanLatencyMs=g.latencyCount?g.latencySumMs/g.latencyCount:null;
 for(const g of Object.values(corridorMotion.byClearance))g.meanLatencyMs=g.latencyCount?g.latencySumMs/g.latencyCount:null;
 entryDiagnostics.contacts=entryContactIds.size;entryDiagnostics.openAtEnd=[...entryContactIds].filter(id=>!entryFinished.has(id)).length;entryDiagnostics.signaled=entrySignaled.size;entryDiagnostics.orderRejectedContacts=entryRejected.size;
-console.log(JSON.stringify({counts,entryDiagnostics,byFlowEfficiency,corridorMotion,byOpposingDepth,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
+for(const g of Object.values(exitExecution)){g.meanNetDeltaPct=g.comparable?g.netDeltaSumPct/g.comparable:null;g.meanFirstFillMs=g.firstFillSamples?g.firstFillSumMs/g.firstFillSamples:null;g.meanFinalFillMs=g.finalFillSamples?g.finalFillSumMs/g.finalFillSamples:null}
+console.log(JSON.stringify({counts,exitExecution,entryDiagnostics,byFlowEfficiency,corridorMotion,byOpposingDepth,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
