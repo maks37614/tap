@@ -1004,3 +1004,23 @@ test('sampled volatility only changes with sampled price updates and resets',()=
  tick(104,1750);assert.ok(h.sampledVolatility()<2);
  h.reset('gap',1800);assert.equal(h.sampledVolatility(),0);
 });
+
+test('overflow bounds trade window, cancels entries, aborts contacts and rewarms before new setups',()=>{
+ const {h,events,book}=replaySweep(true);assert.ok(h.pending);
+ const c=[...h.contacts.values()][0];h.config.maxTradePrints=3;
+ h.onTrade({p:100.09,q:2,side:'BUY',exchangeAt:12501},12501);
+ assert.equal(h.pending,null);assert.equal(h.contacts.size,0);assert.equal(h.trades.length,1);assert.equal(h.tradeBufferOverflows,1);
+ assert.ok(events.some(e=>e.type==='contact_aborted'&&e.id===c.id));
+ assert.ok(h.used.has(c.level.id));assert.equal(h.flowReady(23501),false);
+ for(let i=1;i<=12;i++){const at=12501+i*1000;book(101,at);h.onTrade({p:101,q:2,side:'BUY',exchangeAt:at},at)}
+ assert.equal(h.flowReady(24501),true);assert.ok(h.trades.length<=3);
+});
+test('trade-only gap preserves open position, fresh book and pending protective exit',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',feeBps:6,latency:150});
+ h.pos={id:'a',side:'LONG',entry:100,entryUsd:100,exitUsd:0,qty:1,remaining:1,stop:99,at:1000,peak:0,target:.9};
+ h.onBook(normalizeBook([[98.9,2]],[[99,2]],1100,1100),1100);
+ assert.equal(h.pending.reason,'stop');h.invalidateTradeFlow('trade_stale_packet',1150);
+ assert.equal(h.pending.reason,'stop');assert.ok(h.pos);assert.equal(h.freshBook(1150),true);assert.equal(h.fresh(1150),false);
+ h.onBook(normalizeBook([[98.8,2]],[[99,2]],1250,1250),1250);
+ assert.equal(h.pos,null);assert.ok(events.some(e=>e.type==='closed'&&e.reason==='stop'));assert.ok(!events.some(e=>e.type==='unresolved'));
+});
