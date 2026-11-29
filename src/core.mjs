@@ -121,6 +121,37 @@ export function levelsFrom(candles,now=Date.now()){
   }
   return result.map(l=>({...l,round:roundPriceEvidence(l.p),score:Math.min(100,l.score+Math.min(10,(l.sources.length-1)*3))})).sort((a,b)=>b.score-a.score);
 }
+// Public USD-M filters; do not substitute display precision for tick/lot steps.
+export function binanceRules(symbol){
+  const fs=symbol?.filters;if(!Array.isArray(fs))return null;
+  const p=fs.find(f=>f.filterType==='PRICE_FILTER'),m=fs.find(f=>f.filterType==='MARKET_LOT_SIZE'),n=fs.find(f=>f.filterType==='MIN_NOTIONAL');
+  if(!p||!m||!n)return null;
+  const r={minPrice:+p.minPrice,maxPrice:+p.maxPrice,tickSize:+p.tickSize,minQty:+m.minQty,maxQty:+m.maxQty,stepSize:+m.stepSize,minNotional:+n.notional};
+  return validRules(r)?r:null;
+}
+export function validRules(r){
+  return !!r&&['minPrice','maxPrice','tickSize','minQty','maxQty','stepSize','minNotional'].every(k=>Number.isFinite(r[k])&&r[k]>=0)&&r.tickSize>0&&r.stepSize>0&&r.maxQty>=r.minQty&&r.maxQty>0&&(!r.maxPrice||r.maxPrice>=r.minPrice);
+}
+// Grid offset follows exchange minPrice/minQty; tolerance only for binary representation.
+export function gridRound(value,step,offset,up=false){
+  if(![value,step,offset].every(Number.isFinite)||step<=0)return NaN;
+  const units=(value-offset)/step;
+  if(!Number.isFinite(units)||Math.abs(units)>Number.MAX_SAFE_INTEGER/4)return NaN;
+  const tolerance=Math.min(1e-7,8*Number.EPSILON*Math.max(1,Math.abs(units)));
+  return Number((offset+(up?Math.ceil(units-tolerance):Math.floor(units+tolerance))*step).toPrecision(15));
+}
+export function marketQuantity(q,r){
+  if(!validRules(r)||!Number.isFinite(q)||q<r.minQty)return null;
+  const rounded=gridRound(Math.min(q,r.maxQty),r.stepSize,r.minQty);
+  return rounded>0&&rounded>=r.minQty&&rounded<=r.maxQty&&rounded<=q+Math.abs(q)*1e-12?rounded:null;
+}
+export function gridPlan(stop,targetPrice,side,r){
+  if(!validRules(r)||!['LONG','SHORT'].includes(side)||![stop,targetPrice].every(Number.isFinite))return null;
+  // Round stop toward entry (do not widen risk); target toward entry (do not invent room).
+  const long=side==='LONG',s=gridRound(stop,r.tickSize,r.minPrice,long),t=gridRound(targetPrice,r.tickSize,r.minPrice,!long);
+  const valid=p=>Number.isFinite(p)&&p>0&&p>=r.minPrice&&(!r.maxPrice||p<=r.maxPrice);
+  return valid(s)&&valid(t)?{stop:s,targetPrice:t}:null;
+}
 export function normalizeBook(bids,asks,at,exchangeAt){
   const clean=(rows,sign)=>rows.map(([p,q])=>[Number(p),Number(q)]).filter(([p,q])=>Number.isFinite(p)&&Number.isFinite(q)&&p>0&&q>0).sort((a,b)=>sign*(a[0]-b[0]));
   const b=clean(bids,-1),a=clean(asks,1);
@@ -982,6 +1013,11 @@ export class Hunter{
     if(o.kind==='entry'){
       if(!this.marketAllowed(now)){this.log('order_rejected',{reason:'market_filter',order:o});return}
       const long=o.side==='LONG';let q=this.config.notional/o.signalPrice;
+      const constrained=this.config.exchangeRules===true&&this.key.startsWith('binance:');
+      const rules=this.eligibility?.rules,mark=this.eligibility?.mark;
+      if(constrained&&(!validRules(rules)||!Number.isFinite(mark?.price)||mark.price<=0||!Number.isFinite(mark.at)||now<mark.at||now-mark.at>=120000)){this.log('order_rejected',{id:o.id,reason:'exchange_rules_or_mark_unavailable',order:o});return}
+      let roundedPlan=null;
+      if(constrained){roundedPlan=gridPlan(o.stop,o.signalPrice*(1+(long?1:-1)*o.target/100),o.side,rules);if(!roundedPlan){this.log('order_rejected',{id:o.id,reason:'exchange_price_grid',order:o});return}o.stop=roundedPlan.stop}
       if(o.levelId){
         const c=this.contacts.get(o.id),l=this.levels.find(l=>l.id===o.levelId),mark=long?this.book.bids[0][0]:this.book.asks[0][0];
         const distance=l?pct(mark,l.p)*(long?1:-1):null;
@@ -996,7 +1032,8 @@ export class Hunter{
         if(!sizing){this.log('order_rejected',{id:o.id,reason:'dynamic_size_unavailable',order:o});return}
         q=sizing.qty;
       }
-      const fill=sizing?.fill??stressFill(sweep(this.book,side,q),side,this.config.impactBps??0);
+      if(constrained){q=marketQuantity(q,rules);if(q===null||q*mark.price<rules.minNotional){this.log('order_rejected',{id:o.id,reason:'exchange_market_quantity_or_notional',order:o,rules,mark});return}}
+      const fill=constrained?stressFill(sweep(this.book,side,q),side,this.config.impactBps??0):sizing?.fill??stressFill(sweep(this.book,side,q),side,this.config.impactBps??0);
       if(fill.qty<q*(1-1e-9)||!fill.avg||Math.abs(pct(fill.avg,o.signalPrice))>0.20||(long?fill.avg<=o.stop:fill.avg>=o.stop)){
         this.log('order_rejected',{reason:'depth_or_price',order:o,fill});return;
       }
@@ -1004,12 +1041,13 @@ export class Hunter{
         const c=this.contacts.get(o.id),distance=pct(fill.avg,c.level.p)*(long?1:-1);
         if(distance>c.profile.maxChase){this.log('order_rejected',{id:o.id,reason:'chase_after_signal',order:o,fill,distance});return}
       }
-      const dir=long?1:-1,targetPrice=o.target===undefined?undefined:o.signalPrice*(1+dir*o.target/100),target=targetPrice===undefined?undefined:dir*pct(targetPrice,fill.avg);
+      const dir=long?1:-1,targetPrice=roundedPlan?.targetPrice??(o.target===undefined?undefined:o.signalPrice*(1+dir*o.target/100)),target=targetPrice===undefined?undefined:dir*pct(targetPrice,fill.avg);
       const cost=2*((this.config.feeBps??6)+(this.config.impactBps??0))/100+this.book.spread,risk=Math.abs(pct(o.stop,fill.avg));
       if(o.plan&&(risk>0.35||target-cost<0.12||target-cost<risk+cost)){this.log('order_rejected',{reason:'net_room_after_delay',order:o,fill});return}
       const opposingDepth=o.plan?opposingDepthEvidence(this.book,o.side,fill.avg,{target,cost,risk},this.visibleWalls,now,this.flow({side:o.side},250,now).favorable):null;
       if(this.config.opposingWallGuard&&opposingDepth?.state==='observed_obstacle'){this.log('order_rejected',{id:o.id,reason:'opposing_wall_after_signal',order:o,opposingDepth});return}
       const stopRisk=stopRiskEstimate(this.book,{side:o.side,entry:fill.avg,qty:fill.qty,stop:o.stop,feeBps:this.config.feeBps??6,impactBps:this.config.impactBps??0});
+      if(constrained&&sizing&&(!stopRisk?.available||stopRisk.estimatedLossUsd>sizing.budget.lossUsd||fill.usd>sizing.maxNotional||fill.usd<(this.config.minNotional??10))){this.log('order_rejected',{id:o.id,reason:'exchange_rounded_size_risk',order:o,stopRisk});return}
       if(o.plan){
         const best=long?this.book.bids[0][0]:this.book.asks[0][0];
         if(long?best<=o.stop:best>=o.stop){this.log('order_rejected',{id:o.id,reason:'stop_already_crossed',order:o,stopRisk});return}
@@ -1020,7 +1058,7 @@ export class Hunter{
       }
       const denied=this.config.entryGuard?.(this.key,fill.usd,now,stopRisk);
       if(denied){this.log('order_rejected',{id:o.id,reason:denied,order:o,fill});return}
-      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,targetPrice:o.plan?targetPrice:null,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',entryTiming:o.entryTiming??null,opposingDepth:opposingDepth??null,signalOpposingDepth:o.opposingDepth??null,entryFlowEfficiency:o.flowEfficiency??null,stopRisk,sizing:sizing?{mode:'risk',budget:sizing.budget,maxNotional:sizing.maxNotional,actualNotional:fill.usd}:null,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
+      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,targetPrice:o.plan?targetPrice:null,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',entryTiming:o.entryTiming??null,opposingDepth:opposingDepth??null,signalOpposingDepth:o.opposingDepth??null,entryFlowEfficiency:o.flowEfficiency??null,exchangeRules:constrained?{...rules}:null,entryMarkReference:constrained?{...mark}:null,stopRisk,sizing:sizing?{mode:'risk',budget:sizing.budget,maxNotional:sizing.maxNotional,actualNotional:fill.usd}:null,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
       this.log('entry',{position:this.pos,order:o,fill,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
     }else if(this.pos){
       const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',liquidity=exitLiquiditySweep(this.book,side,p.remaining,p.exitLiquidity),fill=stressFill(liquidity.fill,side,p.impactBps??this.config.impactBps??0);
