@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,exitLiquiditySweep,levelsFrom,depthMetrics,opposingDepthEvidence,corridorChange,CorridorStudy,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,flowEfficiency,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
+import {normalizeBook,binanceRules,marketQuantity,gridPlan,sweep,exitLiquiditySweep,levelsFrom,depthMetrics,opposingDepthEvidence,corridorChange,CorridorStudy,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,flowEfficiency,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -910,4 +910,34 @@ test('partial exit cannot complete on repeated identical depth and resumes only 
  h.onBook(normalizeBook([[98.9,3]],[[99,2]],1550,1550),1550);
  const e=events.find(e=>e.type==='closed');assert.ok(e);assert.equal(h.pos,null);assert.equal(e.position.exitLiquidityStats.emptyAttempts,1);assert.equal(e.position.exitLiquidityStats.withheldQty,1);
  assert.ok(Math.abs(e.gross-(3*98.9-300))<1e-9);
+});
+
+const testRules={minPrice:.01,maxPrice:100000,tickSize:.01,minQty:.003,maxQty:10,stepSize:.003,minNotional:5};
+test('Binance market filters use explicit grids, not precision and never increase requested size',()=>{
+ const r=binanceRules({pricePrecision:8,quantityPrecision:8,filters:[{filterType:'PRICE_FILTER',minPrice:'.01',maxPrice:'100000',tickSize:'.01'},{filterType:'MARKET_LOT_SIZE',minQty:'.003',maxQty:'10',stepSize:'.003'},{filterType:'MIN_NOTIONAL',notional:'5'}]});
+ assert.equal(r.tickSize,.01);assert.equal(r.stepSize,.003);assert.equal(marketQuantity(.010,r),.009);assert.equal(marketQuantity(.002,r),null);assert.equal(marketQuantity(100,r),9.999);
+ assert.equal(binanceRules({filters:[]}),null);
+ assert.equal(gridPlan(99.971,100.619,'LONG',r).stop,99.98);assert.equal(gridPlan(99.971,100.619,'LONG',r).targetPrice,100.61);
+ assert.equal(gridPlan(100.029,99.381,'SHORT',r).stop,100.02);assert.equal(gridPlan(100.029,99.381,'SHORT',r).targetPrice,99.39);
+});
+test('Binance model rejects missing or stale rules, below-minimum notional and collapsed target',()=>{
+ for(const [mark,rules,notional,target,expected] of [
+  [null,testRules,100,.9,'exchange_rules_or_mark_unavailable'],
+  [{price:100,at:0},null,100,.9,'exchange_rules_or_mark_unavailable'],
+  [{price:100,at:0},testRules,4,.9,'exchange_market_quantity_or_notional'],
+  [{price:100,at:0},testRules,100,.001,'net_room_after_delay']
+ ]){
+  const events=[],h=new Hunter('binance:X',e=>events.push(e),{mode:'paper',notional,feeBps:6,impactBps:0,latency:150,exchangeRules:true});
+  h.eligibility={allowed:true,until:10000,mark,rules};h.lastTrade={at:1000,exchangeAt:1000};
+  h.pending={kind:'entry',side:'LONG',id:'a',signalPrice:100,stop:99.9,target,due:1150,plan:{}};
+  h.onBook(normalizeBook([[99.99,10]],[[100,10]],1150,1150),1150);
+  assert.equal(h.pos,null);assert.ok(events.some(e=>e.reason===expected));
+ }
+});
+test('Binance model executes rounded quantity and rounded absolute stop/target then recomputes risk',()=>{
+ const events=[],h=new Hunter('binance:X',e=>events.push(e),{mode:'paper',notional:100,feeBps:6,impactBps:0,latency:150,exchangeRules:true});
+ h.eligibility={allowed:true,until:10000,mark:{price:100,at:1000},rules:testRules};h.lastTrade={at:1000,exchangeAt:1000};
+ h.pending={kind:'entry',side:'LONG',id:'a',signalPrice:100,stop:99.901,target:.901,due:1150,plan:{}};
+ h.onBook(normalizeBook([[99.99,10]],[[100,10]],1150,1150),1150);
+ assert.ok(h.pos);assert.equal(h.pos.qty,.999);assert.equal(h.pos.stop,99.91);assert.equal(h.pos.targetPrice,100.9);assert.equal(h.pos.entryMarkReference.price,100);
 });
