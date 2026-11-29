@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,opposingDepthEvidence,corridorChange,CorridorStudy,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,flowEfficiency,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
+import {normalizeBook,sweep,exitLiquiditySweep,levelsFrom,depthMetrics,opposingDepthEvidence,corridorChange,CorridorStudy,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,flowEfficiency,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -871,4 +871,43 @@ test('stop triggers even when full executable mark is unavailable',()=>{
  h.pos={id:'a',side:'LONG',entry:100,entryUsd:200,exitUsd:0,qty:2,remaining:2,stop:99,at:1000,peak:0,target:.5,targetPrice:100.5};
  h.onBook(normalizeBook([[98.9,.1]],[[99,2]],1100,1100),1100);
  assert.equal(h.pending.reason,'stop');assert.equal(h.pos.exitDecision.netPct,null);
+});
+
+test('exit liquidity debits prevent repeated consumption of unchanged snapshots in both directions',()=>{
+ for(const side of ['SELL','BUY']){
+  const b=(q,at,ex=at)=>normalizeBook(side==='SELL'?[[100,q],[99,1]]:[[99,1]],side==='BUY'?[[100,q],[101,1]]:[[101,1]],at,ex);
+  const a=exitLiquiditySweep(b(2,1000),side,5);
+  assert.equal(a.fill.qty,3);
+  const duplicate=exitLiquiditySweep(b(8,1100,1000),side,2,a.ledger);
+  assert.equal(duplicate.fill.qty,0);assert.equal(duplicate.reason,'no_new_depth');
+  const same=exitLiquiditySweep(b(2,1200),side,2,a.ledger);
+  assert.equal(same.fill.qty,0);assert.equal(same.withheldQty,2);
+  const more=exitLiquiditySweep(b(3,1300),side,2,same.ledger);
+  assert.equal(more.fill.qty,1);
+  assert.equal(exitLiquiditySweep(b(3,1400),side,1,more.ledger).fill.qty,0);
+ }
+});
+test('exit debit survives loss of visibility and credits only observed decreases followed by increases',()=>{
+ const b=(rows,at)=>normalizeBook(rows,[[102,10]],at,at);
+ const a=exitLiquiditySweep(b([[100,2],[99,1]],1000),'SELL',2);
+ const outside=exitLiquiditySweep(b([[99,1],[98,1]],1100),'SELL',0,a.ledger);
+ assert.equal(new Map(outside.ledger.debits).get(100),2);
+ const back=exitLiquiditySweep(b([[100,2],[99,1]],1200),'SELL',1,outside.ledger);
+ assert.equal(back.fill.avg,99);
+ const absent=exitLiquiditySweep(b([[101,1],[99,1]],1300),'SELL',0,back.ledger);
+ assert.equal(new Map(absent.ledger.debits).has(100),false);
+ const replenished=exitLiquiditySweep(b([[100,2],[99,1]],1400),'SELL',1,absent.ledger);
+ assert.equal(replenished.fill.avg,100);
+});
+test('partial exit cannot complete on repeated identical depth and resumes only with new displayed capacity',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',feeBps:6,impactBps:0,latency:150});
+ h.pos={id:'a',side:'LONG',entry:100,entryUsd:300,exitUsd:0,qty:3,remaining:3,stop:99,at:1000,peak:0,target:.5,targetPrice:100.5};
+ h.onBook(normalizeBook([[98.9,1]],[[99,2]],1100,1100),1100);
+ h.onBook(normalizeBook([[98.9,1]],[[99,2]],1250,1250),1250);assert.equal(h.pos.remaining,2);
+ h.onBook(normalizeBook([[98.9,1]],[[99,2]],1400,1400),1400);assert.equal(h.pos.remaining,2);
+ assert.equal(events.filter(e=>e.type==='exit_fill').at(-1).liquidityReason,'no_unused_depth');
+ assert.equal(executableMark(normalizeBook([[98.9,1]],[[99,2]],1450,1450),h.pos,h.config),null);
+ h.onBook(normalizeBook([[98.9,3]],[[99,2]],1550,1550),1550);
+ const e=events.find(e=>e.type==='closed');assert.ok(e);assert.equal(h.pos,null);assert.equal(e.position.exitLiquidityStats.emptyAttempts,1);assert.equal(e.position.exitLiquidityStats.withheldQty,1);
+ assert.ok(Math.abs(e.gross-(3*98.9-300))<1e-9);
 });
