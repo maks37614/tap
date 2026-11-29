@@ -29,7 +29,7 @@ export function marketEligibility(ticker,activity,now){
   if(!Number.isFinite(ticker.at)||now<ticker.at||now-ticker.at>=ACTIVITY_MAX_AGE)return {allowed:false,reason:'ticker_stale',until:0};
   if(!activity||!Number.isFinite(activity.av1m)||!Number.isFinite(activity.at)||now<activity.at||now-activity.at>=ACTIVITY_MAX_AGE)return {allowed:false,reason:'av_unknown_or_stale',until:0};
   if(activity.av1m<MARKET_MIN_AV)return {allowed:false,reason:'av_below_floor',until:0};
-  return {allowed:true,reason:null,until:Math.min(ticker.at,activity.at)+ACTIVITY_MAX_AGE,quoteVolume:ticker.quoteVolume,av1m:activity.av1m};
+  return {allowed:true,reason:null,until:Math.min(ticker.at,activity.at)+ACTIVITY_MAX_AGE,quoteVolume:ticker.quoteVolume,av1m:activity.av1m,...(Object.hasOwn(ticker,'rules')?{rules:ticker.rules,mark:ticker.mark}:{})};
 }
 export function marketCoverage(pool,eligibility,now){
   return pool.filter(s=>{const e=eligibility.get(s);return e?.allowed&&now<e.until});
