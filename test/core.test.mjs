@@ -844,3 +844,31 @@ test('contact diagnostics count evaluations independently of overlapping rejecti
  assert.equal(row.pendingDepthPrints,1);assert.equal(row.pendingDepthUsd,200);assert.equal(row.depthPrints,undefined);
  assert.ok(row.entryEvaluations>=1);assert.equal(row.signaled,false);
 });
+
+test('planned take profit needs full executable size at target, mirrored long and short',()=>{
+ for(const side of ['LONG','SHORT']){
+  const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',feeBps:6,impactBps:0,latency:150});
+  const long=side==='LONG',targetPrice=long?100.5:99.5;
+  h.pos={id:'a',side,entry:100,entryUsd:200,exitUsd:0,qty:2,remaining:2,stop:long?99:101,at:1000,peak:0,target:.5,targetPrice};
+  const book=(good,t)=>normalizeBook(long?(good?[[100.51,2]]:[[100.51,.1],[100.4,2]]):[[99.48,2]],long?[[100.52,2]]:(good?[[99.49,2]]:[[99.49,.1],[99.6,2]]),t,t);
+  h.onBook(book(false,1100),1100);assert.equal(h.pending,null);
+  h.onBook(book(true,1200),1200);assert.equal(h.pending.reason,'target');
+  h.onBook(book(true,1350),1350);const e=events.find(e=>e.type==='closed');assert.ok(e);assert.equal(e.position.exitExecution.comparable,true);assert.equal(e.position.exitExecution.decisionToFinalFillMs,150);assert.ok(Math.abs(e.position.exitExecution.netDeltaPct)<1e-9);
+ }
+});
+test('stop retains priority despite partial depth and measures partial fills and net drift',()=>{
+ const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',feeBps:6,impactBps:0,latency:150});
+ h.pos={id:'a',side:'LONG',entry:100,entryUsd:200,exitUsd:0,qty:2,remaining:2,stop:99,at:1000,peak:0,target:.5,targetPrice:100.5};
+ h.onBook(normalizeBook([[98.99,2]],[[99,2]],1100,1100),1100);
+ assert.equal(h.pending.reason,'stop');
+ h.onBook(normalizeBook([[98.9,1]],[[99,2]],1250,1250),1250);assert.equal(h.pos.remaining,1);
+ h.onBook(normalizeBook([[98.8,1]],[[99,2]],1400,1400),1400);
+ const e=events.find(e=>e.type==='closed'),x=e.position.exitExecution;
+ assert.equal(x.fillCount,2);assert.equal(x.decisionToFirstFillMs,150);assert.equal(x.decisionToFinalFillMs,300);assert.ok(x.netDeltaPct<0);
+});
+test('stop triggers even when full executable mark is unavailable',()=>{
+ const h=new Hunter('x',()=>{},{mode:'paper',feeBps:6,latency:150});
+ h.pos={id:'a',side:'LONG',entry:100,entryUsd:200,exitUsd:0,qty:2,remaining:2,stop:99,at:1000,peak:0,target:.5,targetPrice:100.5};
+ h.onBook(normalizeBook([[98.9,.1]],[[99,2]],1100,1100),1100);
+ assert.equal(h.pending.reason,'stop');assert.equal(h.pos.exitDecision.netPct,null);
+});
