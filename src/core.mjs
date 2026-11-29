@@ -794,7 +794,7 @@ export class Hunter{
   }
   marketAllowed(now){return !this.config.marketFilter||(this.eligibility?.allowed===true&&now<this.eligibility.until)}
   freshBook(now){return this.book&&now>=this.book.at&&now-this.book.at<=1000&&Math.abs(now-this.book.exchangeAt)<=2500}
-  flowReady(now){return now>=this.flowWarmUntil}
+  flowReady(now){return now>=this.flowWarmUntil&&(this.flowWarmUntil===0||this.baseline.length>=10)}
   fresh(now){
     return this.flowReady(now)&&this.freshBook(now)&&this.lastTrade&&now>=this.lastTrade.at&&now-this.lastTrade.at<=1500&&Math.abs(now-this.lastTrade.exchangeAt)<=2500;
   }
