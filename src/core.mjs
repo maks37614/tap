@@ -265,7 +265,7 @@ export class CorridorStudy{
     if(!x.valid){this.aborted='depth_interval_gap';return}
     if(x.cleared&&!this.firstClearance&&lastTrade&&now>=lastTrade.at&&now-lastTrade.at<=500)this.firstClearance={at:now,price:lastTrade.p,state:x.state};
   }
-  snapshot(){return {version:'corridor_motion_v1',anchor:this.anchor,end:this.end,threshold:this.threshold,state:this.lastState,transitions:{...this.transitions},firstClearance:this.firstClearance,afterClearance:this.afterClearance,removedUsd:this.removedUsd,matchedUsd:this.matchedUsd,unexplainedUsd:this.unexplainedUsd,addedUsd:this.addedUsd,unknownDepthUsd:this.unknownDepthUsd,unknownTradeUsd:this.unknownTradeUsd,lateUsd:this.lateUsd,overflowUsd:this.overflowUsd,pendingUsd:this.prints.reduce((n,t)=>n+t.p*t.q,0),aborted:this.aborted??null}}
+  snapshot(){return {version:'corridor_motion_v1',anchor:this.anchor,end:this.end,threshold:this.threshold,state:this.lastState,coverage:this.aborted?'aborted':this.previous?.at>=this.at+9500?'observed_to_horizon':'partial',observedBookMs:Math.max(0,(this.previous?.at??this.at)-this.at),transitions:{...this.transitions},firstClearance:this.firstClearance,afterClearance:this.afterClearance,removedUsd:this.removedUsd,matchedUsd:this.matchedUsd,unexplainedUsd:this.unexplainedUsd,addedUsd:this.addedUsd,unknownDepthUsd:this.unknownDepthUsd,unknownTradeUsd:this.unknownTradeUsd,lateUsd:this.lateUsd,overflowUsd:this.overflowUsd,pendingUsd:this.prints.reduce((n,t)=>n+t.p*t.q,0),aborted:this.aborted??null}}
 }
 // Approach excursions are recorded only from received trades, never from a future candle.
 export function updateApproach(a,d,now){
