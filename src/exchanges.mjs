@@ -1,4 +1,4 @@
-import {normalizeBook,frames} from './core.mjs';
+import {normalizeBook,frames,binanceRules} from './core.mjs';
 const hosts={binance:'https://fapi.binance.com',bybit:'https://api.bybit.com'};
 const cooldown=new Map();
 export async function get(venue,path){
@@ -12,10 +12,12 @@ export async function get(venue,path){
   const x=await r.json();if(venue==='bybit'&&x.retCode!==0)throw Error(x.retMsg);return x;
 }
 export async function universeRows(venue,min){
-  let rows;
+  let rows,rulesBySymbol,marks;
   if(venue==='binance'){
     const info=await get(venue,'/fapi/v1/exchangeInfo');
-    const valid=new Set(info.symbols.filter(x=>x.status==='TRADING'&&x.contractType==='PERPETUAL'&&x.quoteAsset==='USDT').map(x=>x.symbol));
+    const contracts=info.symbols.filter(x=>x.status==='TRADING'&&x.contractType==='PERPETUAL'&&x.quoteAsset==='USDT');
+    const valid=new Set(contracts.map(x=>x.symbol));rulesBySymbol=new Map(contracts.map(x=>[x.symbol,binanceRules(x)]));
+    const premium=await get(venue,'/fapi/v1/premiumIndex');marks=new Map(premium.map(x=>[x.symbol,{price:+x.markPrice,at:+x.time}]));
     rows=(await get(venue,'/fapi/v1/ticker/24hr')).filter(x=>valid.has(x.symbol)).map(x=>[x.symbol,+x.quoteVolume]);
   }else{
     const valid=new Set();let cursor='';
@@ -23,7 +25,7 @@ export async function universeRows(venue,min){
     for(const x of r.list)if(x.status==='Trading'&&x.contractType==='LinearPerpetual'&&x.settleCoin==='USDT')valid.add(x.symbol);cursor=r.nextPageCursor||''}while(cursor);
     rows=(await get(venue,'/v5/market/tickers?category=linear')).result.list.filter(x=>valid.has(x.symbol)).map(x=>[x.symbol,+x.turnover24h]);
   }
-  const at=Date.now();return rows.filter(x=>Number.isFinite(x[1])&&x[1]>=min).sort((a,b)=>b[1]-a[1]).map(([symbol,quoteVolume])=>({symbol,quoteVolume,at}));
+  const at=Date.now();return rows.filter(x=>Number.isFinite(x[1])&&x[1]>=min).sort((a,b)=>b[1]-a[1]).map(([symbol,quoteVolume])=>({symbol,quoteVolume,at,...(venue==='binance'?{rules:rulesBySymbol.get(symbol)??null,mark:marks.get(symbol)??null}:{})}));
 }
 export async function universe(venue,min,max=Infinity){return (await universeRows(venue,min)).slice(0,max).map(x=>x.symbol)}
 export async function activityHistory(venue,symbol){
