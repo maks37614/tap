@@ -46,3 +46,19 @@ export async function probeMarketBatch(symbols,tickers,fetchRows,clock=Date.now)
     }
   }));
 }
+
+// Current coverage, not the previous completed scan. Pending and expired are not below-floor.
+export function coverageSnapshot(pool,eligibility,hunters,now){
+ const out={poolSize:pool.length,qualifiedNow:0,loadedNow:0,liveNow:0,awaitingLoad:0,loadedNotLive:0,unprobed:0,expired:0,deniedByReason:Object.create(null)};
+ for(const symbol of pool){
+   const e=eligibility.get(symbol);
+   if(!e){out.unprobed++;continue}
+   if(e.allowed&&now>=e.until){out.expired++;continue}
+   if(!e.allowed){const reason=e.reason??'unknown';out.deniedByReason[reason]=(out.deniedByReason[reason]??0)+1;continue}
+   out.qualifiedNow++;
+   const h=hunters.get(symbol);if(!h){out.awaitingLoad++;continue}
+   out.loadedNow++;
+   if(!h.blocked&&h.fresh(now))out.liveNow++;else out.loadedNotLive++;
+ }
+ return out;
+}
