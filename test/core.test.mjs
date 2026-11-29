@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,binanceRules,marketQuantity,gridPlan,sweep,exitLiquiditySweep,levelsFrom,depthMetrics,opposingDepthEvidence,corridorChange,CorridorStudy,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,flowEfficiency,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
+import {normalizeBook,binanceRules,marketQuantity,gridPlan,sweep,exitLiquiditySweep,levelsFrom,depthMetrics,opposingDepthEvidence,corridorChange,CorridorStudy,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,adaptiveProfitFloor,postExitMark,updateExitStudy,impulseEvidence,flowEfficiency,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -941,4 +941,46 @@ test('Binance model executes rounded quantity and rounded absolute stop/target t
  h.pending={kind:'entry',side:'LONG',id:'a',signalPrice:100,stop:99.901,target:.901,due:1150,plan:{}};
  h.onBook(normalizeBook([[99.99,10]],[[100,10]],1150,1150),1150);
  assert.ok(h.pos);assert.equal(h.pos.qty,.999);assert.equal(h.pos.stop,99.91);assert.equal(h.pos.targetPrice,100.9);assert.equal(h.pos.entryMarkReference.price,100);
+});
+
+test('adaptive profit floor never falls, and strong distributed flow allows wider initial retracement',()=>{
+ const strong={state:'favorable_effective',favorable:['effective','effective']},weak={state:'favorable_exhaustion'};
+ const a=adaptiveProfitFloor(null,.4,.3,strong,.02,.08);
+ assert.equal(a.regime,'strong');assert.equal(a.hold,true);assert.ok(Math.abs(a.floor-.22)<1e-9);
+ const b=adaptiveProfitFloor(a,.4,.3,weak,.02,.08);
+ assert.ok(b.floor>a.floor);assert.equal(b.trigger,true);
+ const c=adaptiveProfitFloor(b,.4,.31,strong,.05,.2);
+ assert.equal(c.floor,b.floor);assert.equal(c.hold,false);
+ const missing=adaptiveProfitFloor(c,.4,null,strong,.02,.08);
+ assert.equal(missing.floor,c.floor);assert.equal(missing.hold,false);assert.equal(missing.trigger,false);
+ assert.equal(adaptiveProfitFloor(null,.19,.15,strong,.02,.08).armed,false);
+});
+test('adaptive profit protects net on weakness in both directions and never disables protective stop',()=>{
+ for(const side of ['LONG','SHORT']){
+  const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',feeBps:6,impactBps:0,latency:150,adaptiveProfit:true});
+  const d=side==='LONG'?1:-1;
+  h.pos={id:'a',side,entry:100,entryUsd:100,exitUsd:0,qty:1,remaining:1,stop:100-d,at:1000,peak:0,target:.9};
+  const book=(move,at)=>h.onBook(normalizeBook([[100+d*move-(d===1?0:.01),10]],[[100+d*move+(d===1?.01:0),10]],at,at),at);
+  book(.4,1100);assert.ok(h.pos.adaptiveProfit.armed);assert.equal(h.pending,null);
+  book(.30,1200);assert.equal(h.pending.reason,'adaptive_profit_floor');
+  book(.29,1350);assert.ok(events.some(e=>e.type==='closed'));
+  const h2=new Hunter('x',()=>{},{mode:'paper',feeBps:6,impactBps:0,latency:150,adaptiveProfit:true});
+  h2.pos={id:'b',side,entry:100,entryUsd:100,exitUsd:0,qty:1,remaining:1,stop:100-d,at:1000,peak:0,target:.9};
+  h2.onBook(normalizeBook([[100-d*1.1-(d===1?0:.01),10]],[[100-d*1.1+(d===1?.01:0),10]],1100,1100),1100);
+  assert.equal(h2.pending.reason,'stop');
+ }
+});
+test('adaptive hold defers raw fade only on fresh sustained favorable flow, never hard time stop',()=>{
+ for(const enabled of [false,true]){
+  const h=new Hunter('x',()=>{},{mode:'paper',feeBps:6,impactBps:0,latency:150,adaptiveProfit:enabled});
+  h.pos={id:'a',side:'LONG',entry:100,entryUsd:100,exitUsd:0,qty:1,remaining:1,stop:99,at:1000,peak:.8,peakNetPct:.65,target:.9};
+  h.baselineMedian=1000;h.baseline=Array(12).fill(1000);
+  h.trades=[1510,1610,1710,1760,1860,1960].map((at,i)=>({at,p:100.40+i*.025,usd:400,side:'BUY'}));
+  h.onBook(normalizeBook([[100.53,10]],[[100.54,10]],2000,2000),2000);
+  if(enabled){assert.equal(h.pending,null);assert.equal(h.pos.adaptiveProfit.heldFades,1);
+   h.pos.at=-15000;
+   h.trades=[2010,2110,2210,2260,2360,2460].map((at,i)=>({at,p:100.40+i*.025,usd:400,side:'BUY'}));
+   h.onBook(normalizeBook([[100.53,10]],[[100.54,10]],2500,2500),2500);assert.equal(h.pending.reason,'time_stop');
+  }else assert.equal(h.pending.reason,'reaction_fade');
+ }
 });
