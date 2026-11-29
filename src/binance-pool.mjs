@@ -9,12 +9,13 @@ export function latencyHistogram(bounds){
 export function createBinancePool(emit,{capacity=20,WebSocketImpl=WebSocket,now=Date.now,interval=setInterval,clear=clearInterval,monotonic=()=>performance.now()}={}){
   if(!Number.isInteger(capacity)||capacity<1||capacity>100)throw Error('Invalid feed shard capacity');
   const shards=new Set(),owners=new Map();let stopped=false;
-  const counters={depthAccepted:0,tradeAccepted:0,depthDuplicate:0,tradeDuplicate:0,depthInvalid:0,tradeInvalid:0,depthStale:0,tradeStale:0,depthGaps:0,disconnects:0,symbolDepthTimeouts:0};
+  const counters={depthAccepted:0,tradeAccepted:0,depthDuplicate:0,tradeDuplicate:0,depthInvalid:0,tradeInvalid:0,depthStale:0,tradeStale:0,tradeInterruptions:0,depthGaps:0,disconnects:0,symbolDepthTimeouts:0};
   const lag={depth:latencyHistogram([-1000,-250,-50,0,10,25,50,100,250,500,1000,2500]),trade:latencyHistogram([-1000,-250,-50,0,10,25,50,100,250,500,1000,2500])};
   const processing={depth:latencyHistogram([.05,.1,.25,.5,1,2,5,10,25,50,100]),trade:latencyHistogram([.05,.1,.25,.5,1,2,5,10,25,50,100])};
   function deliver(row,kind,at,exchangeAt,fn){const k=kind+'Accepted';counters[k]++;lag[kind].add(at-exchangeAt);if(counters[k]%32!==1){fn();return}const start=monotonic();try{fn()}finally{processing[kind].add(monotonic()-start)}}
   const topic=(symbol,kind)=>symbol.toLowerCase()+(kind==='depth'?'@depth20@100ms':'@aggTrade');
-  function reset(row,reason,at=now()){row.depthId=null;row.depthAt=null;row.tradeAt=null;row.waitingSince=at;row.h.reset(reason,at)}
+  function reset(row,reason,at=now()){row.depthId=null;row.depthAt=null;row.tradeAt=null;row.tradeGapPending=false;row.waitingSince=at;row.h.reset(reason,at)}
+  function tradeGap(row,reason,at){row.tradeAt=null;if(row.tradeGapPending)return;row.tradeGapPending=true;counters.tradeInterruptions++;row.h.invalidateTradeFlow?.(reason,at)}
   function newShard(){
     const s={rows:new Map(),channels:new Map(),retryAt:0,retry:1000};shards.add(s);return s;
   }
@@ -66,10 +67,10 @@ export function createBinancePool(emit,{capacity=20,WebSocketImpl=WebSocket,now=
             if(!book||Math.abs(at-book.exchangeAt)>2500){counters[book?'depthStale':'depthInvalid']++;reset(row,'invalid_or_stale_book',at);return}
             row.depthId=d.u;row.depthAt=at;deliver(row,kind,at,book.exchangeAt,()=>row.h.onBook(book,at));
           }else{
-            if(!Number.isSafeInteger(d.a)){counters.tradeInvalid++;return}if(d.a<=row.tradeId){counters.tradeDuplicate++;return}
+            if(!Number.isSafeInteger(d.a)){counters.tradeInvalid++;tradeGap(row,'trade_invalid_packet',at);return}if(d.a<=row.tradeId){counters.tradeDuplicate++;return}
             const p=+d.p,q=+(d.nq??d.q),exchangeAt=+d.T;
-            if(!Number.isFinite(p)||p<=0||!Number.isFinite(q)||q<=0||!Number.isFinite(exchangeAt)){counters.tradeInvalid++;return}if(Math.abs(at-exchangeAt)>2500){counters.tradeStale++;return}
-            row.tradeId=d.a;row.tradeAt=at;deliver(row,kind,at,exchangeAt,()=>row.h.onTrade({p,q,side:d.m?'SELL':'BUY',exchangeAt},at));
+            if(!Number.isFinite(p)||p<=0||!Number.isFinite(q)||q<=0||!Number.isFinite(exchangeAt)){counters.tradeInvalid++;tradeGap(row,'trade_invalid_packet',at);return}if(Math.abs(at-exchangeAt)>2500){counters.tradeStale++;tradeGap(row,'trade_stale_packet',at);return}
+            row.tradeId=d.a;row.tradeAt=at;row.tradeGapPending=false;deliver(row,kind,at,exchangeAt,()=>row.h.onTrade({p,q,side:d.m?'SELL':'BUY',exchangeAt},at));
           }
           if(s.channels.size===2&&[...s.channels.values()].every(x=>x.ws.readyState===1)&&s.rows.size)s.retry=1000;
         });
@@ -91,7 +92,7 @@ export function createBinancePool(emit,{capacity=20,WebSocketImpl=WebSocket,now=
   function add(symbol,h){
     if(stopped||owners.has(symbol))throw Error('Duplicate or stopped feed '+symbol);
     const s=[...shards].find(x=>x.rows.size<capacity)??newShard();
-    const record={h,depthId:null,depthAt:null,tradeAt:null,tradeId:-1,waitingSince:now()};s.rows.set(symbol,record);owners.set(symbol,s);
+    const record={h,depthId:null,depthAt:null,tradeAt:null,tradeId:-1,tradeGapPending:false,waitingSince:now()};s.rows.set(symbol,record);owners.set(symbol,s);
     connect(s);
     return ()=>{
       if(owners.get(symbol)!==s||s.rows.get(symbol)!==record)return;
