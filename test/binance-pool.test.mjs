@@ -61,7 +61,16 @@ test('feed diagnostics distinguish accepted, stale, duplicate, gap and waiting s
  trade.msg({data:{s:'A',a:1,T:9950,p:100,q:2,m:false}});
  trade.msg({data:{s:'A',a:2,T:7000,p:100,q:2,m:false}});
  const x=f.pool.stats();assert.equal(x.counters.depthAccepted,2);assert.equal(x.counters.depthDuplicate,1);assert.equal(x.counters.depthGaps,1);assert.equal(x.counters.tradeAccepted,1);assert.equal(x.counters.tradeDuplicate,1);assert.equal(x.counters.tradeStale,1);
- assert.equal(x.exchangeLagMs.trade.mean,50);assert.equal(x.handlerSampleMs.trade.mean,1);assert.equal(x.health.depthFresh,1);assert.equal(x.health.waitingDepth,1);assert.equal(x.health.tradeFresh,1);
+ assert.equal(x.exchangeLagMs.trade.mean,50);assert.equal(x.handlerSampleMs.trade.mean,1);assert.equal(x.health.depthFresh,1);assert.equal(x.health.waitingDepth,1);assert.equal(x.health.tradeFresh,0);
  f.setTime(26000);assert.equal(f.pool.stats().health.waitingDepthOver15s,1);
  f.pool.close();
+});
+
+test('stale trade packets interrupt only their symbol once until a valid print arrives',()=>{
+ const f=fixture(),a=f.hunter(),b=f.hunter(),gaps=[];a.invalidateTradeFlow=(reason,at)=>gaps.push({reason,at});
+ f.pool.add('A',a);f.pool.add('B',b);f.sockets.forEach(x=>x.open());
+ const t=f.sockets[1],send=(id,T)=>t.msg({data:{s:'A',a:id,T,p:100,q:1,m:false}});
+ send(1,7000);send(2,7000);assert.equal(gaps.length,1);assert.equal(a.resets.length,0);assert.equal(b.resets.length,0);
+ send(3,10000);assert.equal(a.trades.length,1);send(4,7000);assert.equal(gaps.length,2);
+ assert.equal(f.pool.stats().counters.tradeInterruptions,2);assert.equal(f.pool.stats().counters.tradeStale,3);f.pool.close();
 });
