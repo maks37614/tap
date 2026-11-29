@@ -126,6 +126,7 @@ export function binanceRules(symbol){
   const fs=symbol?.filters;if(!Array.isArray(fs))return null;
   const p=fs.find(f=>f.filterType==='PRICE_FILTER'),m=fs.find(f=>f.filterType==='MARKET_LOT_SIZE'),n=fs.find(f=>f.filterType==='MIN_NOTIONAL');
   if(!p||!m||!n)return null;
+  if([p.minPrice,p.maxPrice,p.tickSize,m.minQty,m.maxQty,m.stepSize,n.notional].some(x=>x===null||x===undefined||typeof x==='boolean'||typeof x==='string'&&!x.trim()))return null;
   const r={minPrice:+p.minPrice,maxPrice:+p.maxPrice,tickSize:+p.tickSize,minQty:+m.minQty,maxQty:+m.maxQty,stepSize:+m.stepSize,minNotional:+n.notional};
   return validRules(r)?r:null;
 }
