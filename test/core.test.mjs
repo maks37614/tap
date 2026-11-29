@@ -984,3 +984,23 @@ test('adaptive hold defers raw fade only on fresh sustained favorable flow, neve
   }else assert.equal(h.pending.reason,'reaction_fade');
  }
 });
+
+test('depth cache is shared within a book but invalidates on new depth, price or side',()=>{
+ const h=new Hunter('x',()=>{},{mode:'observe'}),l={p:100,side:'LONG'};
+ h.onBook(normalizeBook([[100,1],[99,2]],[[100.1,10]],1000,1000),1000);
+ const a=h.depthFor(l);assert.equal(h.depthFor({...l}),a);
+ assert.ok(h.depthFor({...l,p:99})!==a);assert.ok(h.depthFor({...l,side:'SHORT'})!==a);
+ h.onBook(normalizeBook([[100,3],[99,2]],[[100.1,10]],1100,1100),1100);
+ const b=h.depthFor(l);assert.ok(b!==a);assert.ok(b.nearUsd>a.nearUsd);
+ h.reset('gap',1200);assert.equal(h.depthCache.size,0);assert.equal(h.depthCacheBook,null);
+});
+test('sampled volatility only changes with sampled price updates and resets',()=>{
+ const h=new Hunter('x',()=>{},{mode:'observe'});
+ const tick=(p,at)=>h.onTrade({p,q:1,side:'BUY',exchangeAt:at},at);
+ tick(100,1000);assert.equal(h.sampledVolatility(),0);
+ tick(101,1100);assert.equal(h.sampledVolatility(),0);
+ tick(102,1250);assert.ok(Math.abs(h.sampledVolatility()-2)<1e-9);
+ tick(103,1500);assert.ok(Math.abs(h.sampledVolatility()-2)<1e-9);
+ tick(104,1750);assert.ok(h.sampledVolatility()<2);
+ h.reset('gap',1800);assert.equal(h.sampledVolatility(),0);
+});
