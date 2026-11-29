@@ -742,6 +742,7 @@ export class Hunter{
     if(!p.id||!['LONG','SHORT'].includes(p.side)||![p.entry,p.qty,p.remaining,p.entryUsd,p.exitUsd,p.at,p.stop].every(Number.isFinite)||p.entry<=0||p.qty<=0||p.remaining<0||p.remaining>p.qty||p.entryUsd<=0||p.exitUsd<0||p.stop<=0)throw Error('Invalid recovery position');
     if(p.remaining===0&&p.exitUsd<=0)throw Error('Missing recorded exit proceeds');
     if(p.chart)p.chart={...p.chart,gap:true};
+    if(p.exitDecision){p.exitExecution={...p.exitExecution,interrupted:true}}
     this.recovery=p;this.blocked=true;this.pending=null;this.pos=null;this.eventAt=now;
     this.log('recovery_wait',{id:p.id,position:p});
   }
@@ -751,7 +752,7 @@ export class Hunter{
     this.chartSegment++;this.chartBars=[];this.spreadSamples=[];this.standalone.abort(reason,now);this.visibleWalls=new VisibleWalls();
     for(const study of this.exitStudies.values())this.log('post_exit_aborted',{id:study.id,reason,samples:study.samples});
     this.exitStudies.clear();
-    if(this.pos){if(this.pos.chart)this.pos.chart.gap=true;this.log('unresolved',{reason,position:this.pos});this.blocked=true;if(this.config.recoverPositions)this.recovery={...this.pos};this.pos=null}
+    if(this.pos){if(this.pos.exitDecision)this.pos.exitExecution={...this.pos.exitExecution,interrupted:true};if(this.pos.chart)this.pos.chart.gap=true;this.log('unresolved',{reason,position:this.pos});this.blocked=true;if(this.config.recoverPositions)this.recovery={...this.pos};this.pos=null}
     if(this.pending)this.log('order_rejected',{reason,order:this.pending});
     for(const c of this.contacts.values()){if(c.corridorStudy&&now-c.corridorStudy.at<=10000)c.corridorStudy.aborted=reason;this.log('contact_aborted',{reason,id:c.id,level:c.level,samples:c.samples,signaled:c.signaled,entryEvaluations:c.entryEvaluations??0,rejectionCounts:c.rejectionCounts,lastRejectionReasons:c.lastRejectionReasons??[],corridorMotion:c.corridorStudy?.snapshot()??null})}
     this.book=null;this.pending=null;this.contacts.clear();this.trades=[];this.flowCache=null;this.impulseCache=null;this.regimeCache=null;this.baseline=[];this.baselineMedian=0;this.bucket=null;this.bucketUsd=0;this.armed.clear();this.approaches.clear();this.lastTrade=null;this.priceSamples=[];this.lastPriceBucket=null;this.tradeSizes=[];this.sizeBucket=null;this.sizeBase=0;this.sizeReady=false;
@@ -806,8 +807,11 @@ export class Hunter{
       const efficiency=flowEfficiency(this.trades,p.side,now,this.baselineMedian,book.spread,p.at);
       if(p.flowEfficiencyState!==efficiency.state){p.flowEfficiencyState=efficiency.state;if(efficiency.state!=='insufficient'){p.flowEfficiencyTransitions??={};p.flowEfficiencyTransitions[efficiency.state]=(p.flowEfficiencyTransitions[efficiency.state]??0)+1}}
       const efficiencyExit=this.config.efficiencyExit&&markNet&&markNet.netPct>0&&p.peakNetPct>=.15&&p.peakNetPct-markNet.netPct>=.06&&['sustained_inefficiency','favorable_exhaustion','adverse_effective'].includes(efficiency.state);
-      const reason=(long?mark<=p.stop:mark>=p.stop)?'stop':move>=(p.target??0.65)?'target':(p.peak>=Math.max(0.25,(p.target??0.65)*0.55)&&p.peak-move>=Math.max(0.08,(p.target??0.65)*0.28))?'reaction_fade':adverse?'flow_reversal':efficiencyExit?'flow_efficiency_fade':this.config.profitProtection&&protection.trigger?'profit_retracement':now-p.at>=15000?'time_stop':null;
-      if(reason){this.log('exit_signal',{id:p.id,reason,mark,move,net:markNet?.netPct??null,regime,protection,impulse,efficiency});this.pending={kind:'exit',due:now+this.config.latency,reason}}
+      // A planned target must be executable for the entire remaining position.
+      // Legacy/manual positions without an absolute target retain their historical rule.
+      const targetReached=Number.isFinite(p.targetPrice)?!!markNet&&(long?markNet.price>=p.targetPrice:markNet.price<=p.targetPrice):move>=(p.target??0.65);
+      const reason=(long?mark<=p.stop:mark>=p.stop)?'stop':targetReached?'target':(p.peak>=Math.max(0.25,(p.target??0.65)*0.55)&&p.peak-move>=Math.max(0.08,(p.target??0.65)*0.28))?'reaction_fade':adverse?'flow_reversal':efficiencyExit?'flow_efficiency_fade':this.config.profitProtection&&protection.trigger?'profit_retracement':now-p.at>=15000?'time_stop':null;
+      if(reason){p.exitDecision={at:now,reason,mark,executablePrice:markNet?.price??null,netPct:markNet?.netPct??null,remaining:p.remaining,exitUsd:p.exitUsd};p.exitExecution={attempts:0,fillCount:0,firstFillAt:null,lastFillAt:null,interrupted:false};this.log('exit_signal',{id:p.id,reason,mark,move,net:markNet?.netPct??null,regime,protection,impulse,efficiency,exitDecision:p.exitDecision});this.pending={kind:'exit',due:now+this.config.latency,reason}}
     }
   }
   onTrade(t,now=Date.now()){
@@ -946,6 +950,7 @@ export class Hunter{
   closePosition(reason,p){
     const gross=(p.exitUsd-p.entryUsd)*(p.side==='LONG'?1:-1),fees=(p.exitUsd+p.entryUsd)*(p.feeBps??this.config.feeBps)/10000;
     const net=gross-fees;
+    if(p.exitDecision&&p.exitExecution){const x=p.exitExecution,d=p.exitDecision,comparable=!x.interrupted&&reason===d.reason&&p.entryUsd>0&&Number.isFinite(d.netPct);p.exitExecution={...x,comparable,decisionToFirstFillMs:Number.isFinite(x.firstFillAt)?x.firstFillAt-d.at:null,decisionToFinalFillMs:Number.isFinite(x.lastFillAt)?x.lastFillAt-d.at:null,netDeltaPct:comparable?100*net/p.entryUsd-d.netPct:null}}
     this.log('closed',{id:p.id,reason,gross,fees,impactUsd:p.impactUsd,net,position:p});this.pos=null;
     if(p.entryUsd>0&&p.qty>0&&Number.isFinite(net)){
       if(this.exitStudies.size>=16){const [id,old]=this.exitStudies.entries().next().value;this.log('post_exit_aborted',{id,reason:'study_capacity',samples:old.samples});this.exitStudies.delete(id)}
@@ -995,10 +1000,11 @@ export class Hunter{
       }
       const denied=this.config.entryGuard?.(this.key,fill.usd,now,stopRisk);
       if(denied){this.log('order_rejected',{id:o.id,reason:denied,order:o,fill});return}
-      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',entryTiming:o.entryTiming??null,opposingDepth:opposingDepth??null,signalOpposingDepth:o.opposingDepth??null,entryFlowEfficiency:o.flowEfficiency??null,stopRisk,sizing:sizing?{mode:'risk',budget:sizing.budget,maxNotional:sizing.maxNotional,actualNotional:fill.usd}:null,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
+      this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,targetPrice:o.plan?targetPrice:null,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',entryTiming:o.entryTiming??null,opposingDepth:opposingDepth??null,signalOpposingDepth:o.opposingDepth??null,entryFlowEfficiency:o.flowEfficiency??null,stopRisk,sizing:sizing?{mode:'risk',budget:sizing.budget,maxNotional:sizing.maxNotional,actualNotional:fill.usd}:null,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
       this.log('entry',{position:this.pos,order:o,fill,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
     }else if(this.pos){
       const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',fill=stressFill(sweep(this.book,side,p.remaining),side,p.impactBps??this.config.impactBps??0);
+      if(p.exitExecution){p.exitExecution.attempts=(p.exitExecution.attempts??0)+1;if(fill.qty>0){p.exitExecution.fillCount=(p.exitExecution.fillCount??0)+1;p.exitExecution.firstFillAt??=now;p.exitExecution.lastFillAt=now}}
       p.remaining=Math.max(0,p.remaining-fill.qty);p.exitUsd+=fill.usd;p.impactUsd=(p.impactUsd??0)+fill.impactUsd;
       if(p.chart&&fill.qty>0){p.chart.fills.push({at:now,p:fill.avg,q:fill.qty});if(p.chart.fills.length>180){p.chart.fills.shift();p.chart.fillsTruncated=true}}
       this.log('exit_fill',{id:p.id,fill,remaining:p.remaining,reason:o.reason,position:{...p}});
