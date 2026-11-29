@@ -58,6 +58,20 @@ function opposingGroup(evidence){
   const state=['observed_obstacle','unknown','no_observed_obstacle'].includes(evidence?.state)?evidence.state:'legacy_missing';
   return byOpposingDepth[state]??={signals:0,entries:0,closed:0,wins:0,net:0,fees:0};
 }
+const entryDiagnostics={contacts:0,completed:0,aborted:0,openAtEnd:0,signaled:0,completedWithoutSignal:0,completedWithoutEvaluation:0,unknownEvaluationCount:0,evaluations:0,blockedContactsByReason:Object.create(null),finalBlockers:Object.create(null),skippedBeforeContact:Object.create(null),orderRejectEvents:0,orderRejectedContacts:0};
+const entryContactIds=new Set(),entryFinished=new Set(),entrySignaled=new Set(),entryRejected=new Set();
+function entryOutcome(e){
+ if(!e.id||entryFinished.has(e.id))return;
+ entryFinished.add(e.id);
+ if(e.type==='contact_aborted'){entryDiagnostics.aborted++;return}
+ entryDiagnostics.completed++;
+ if(Number.isSafeInteger(e.entryEvaluations)&&e.entryEvaluations>=0)entryDiagnostics.evaluations+=e.entryEvaluations;else entryDiagnostics.unknownEvaluationCount++;
+ if(entrySignaled.has(e.id)||e.signaled===true)return;
+ entryDiagnostics.completedWithoutSignal++;
+ if(e.entryEvaluations===0)entryDiagnostics.completedWithoutEvaluation++;
+ for(const [reason,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n)&&n>0)entryDiagnostics.blockedContactsByReason[reason]=(entryDiagnostics.blockedContactsByReason[reason]??0)+1;
+ if(Array.isArray(e.lastRejectionReasons))for(const reason of new Set(e.lastRejectionReasons))if(typeof reason==='string')entryDiagnostics.finalBlockers[reason]=(entryDiagnostics.finalBlockers[reason]??0)+1;
+}
 const byFlowEfficiency=Object.create(null),efficiencySignals=new Set();
 const efficiencyStates=['adverse_effective','sustained_inefficiency','favorable_exhaustion','favorable_effective','insufficient','neutral'];
 function efficiencyGroup(evidence){
@@ -84,9 +98,12 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
   if(!e||typeof e.type!=='string'){bad++;continue}
   quality.apply(e);
   counts[e.type]=(counts[e.type]??0)+1;
+  if(e.type==='contact'&&e.id)entryContactIds.add(e.id);
+  if(e.type==='level_skipped'){const reason=e.reason??'unknown';entryDiagnostics.skippedBeforeContact[reason]=(entryDiagnostics.skippedBeforeContact[reason]??0)+1}
   if(e.type==='contact'&&e.id&&!levelContacts.has(e.id)){levelContacts.add(e.id);for(const g of levelGroups(fromLevel(e.level)))g.contacts++}
   if(e.type==='contact'&&e.id){const tf=e.level?.tf??'unknown';contacts.set(e.id,tf);const g=byLevel[tf]??={contacts:0,signals:0,closed:0,net:0,outcomes:0};g.contacts++}
   if(e.type==='signal'){
+    if(e.id)entrySignaled.add(e.id);
     if(e.id&&!levelSignals.has(e.id)){levelSignals.add(e.id);for(const g of levelGroups(fromLevel(e.level)))g.signals++}
     if(e.id&&!opposingSignals.has(e.id)){opposingSignals.add(e.id);opposingGroup(e.evidence?.opposingDepth).signals++}
     if(e.id&&!efficiencySignals.has(e.id)){efficiencySignals.add(e.id);efficiencyGroup(e.evidence?.flowEfficiency).signals++}
@@ -98,13 +115,13 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
       g.signals++;
     }
   }
-  if(e.type==='contact_outcome'){corridorOutcome(e);completeContacts++;if(contacts.has(e.id))byLevel[contacts.get(e.id)].outcomes++;for(const [r,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n))rejections[r]=(rejections[r]??0)+n}
-  if(e.type==='contact_aborted'){corridorOutcome(e);abortedContacts++}
+  if(e.type==='contact_outcome'){entryOutcome(e);corridorOutcome(e);completeContacts++;if(contacts.has(e.id))byLevel[contacts.get(e.id)].outcomes++;for(const [r,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n))rejections[r]=(rejections[r]??0)+n}
+  if(e.type==='contact_aborted'){entryOutcome(e);corridorOutcome(e);abortedContacts++}
   if(e.type==='standalone_contact')standaloneGroup(e.source).contacts++;
   if(e.type==='standalone_outcome'||e.type==='standalone_aborted')standaloneOutcome(e);
   if(e.type==='post_exit_outcome')exitStudy(e);
   if(e.type==='post_exit_aborted')postExitAborted++;
-  if(e.type==='order_rejected'){const reason=e.reason??'unknown';orderRejections[reason]=(orderRejections[reason]??0)+1}
+  if(e.type==='order_rejected'){entryDiagnostics.orderRejectEvents++;const id=e.id??e.order?.id;if(id)entryRejected.add(id);const reason=e.reason??'unknown';orderRejections[reason]=(orderRejections[reason]??0)+1}
   if(e.type==='entry'&&e.position?.id&&!open.has(e.position.id)&&!closed.has(e.position.id)){
     duration('contactToSignalMs',e.position.signalAt-e.position.contactAt);duration('signalToEntryMs',e.position.at-e.position.signalAt);duration('contactToEntryMs',e.position.at-e.position.contactAt);
     for(const g of levelGroups(e.position.levelContext??{tf:e.position.levelTf})){g.entries++;const x=e.position.stopRisk;if(x?.available&&Number.isFinite(x.estimatedLossPct)){g.estimatedSamples++;g.estimatedSum+=x.estimatedLossPct}}
@@ -144,4 +161,5 @@ for(const g of Object.values(levelCohorts)){g.winRate=g.closed?g.wins/g.closed:n
 for(const g of Object.values(standalone))for(const h of Object.values(g.horizons)){h.meanMovePct=h.observed?h.sumMove/h.observed:null;h.meanPeakPct=h.observed?h.sumPeak/h.observed:null;h.meanWorstPct=h.observed?h.sumWorst/h.observed:null;delete h.sumMove;delete h.sumPeak;delete h.sumWorst}
 for(const g of Object.values(exactWalls.drainAlerts))g.meanLatencyMs=g.latencyCount?g.latencySumMs/g.latencyCount:null;
 for(const g of Object.values(corridorMotion.byClearance))g.meanLatencyMs=g.latencyCount?g.latencySumMs/g.latencyCount:null;
-console.log(JSON.stringify({counts,byFlowEfficiency,corridorMotion,byOpposingDepth,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
+entryDiagnostics.contacts=entryContactIds.size;entryDiagnostics.openAtEnd=[...entryContactIds].filter(id=>!entryFinished.has(id)).length;entryDiagnostics.signaled=entrySignaled.size;entryDiagnostics.orderRejectedContacts=entryRejected.size;
+console.log(JSON.stringify({counts,entryDiagnostics,byFlowEfficiency,corridorMotion,byOpposingDepth,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
