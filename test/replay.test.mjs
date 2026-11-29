@@ -78,3 +78,14 @@ test('replay respects recorded market eligibility and expiry',()=>{
  put('reset',2000,{key:'x',reason:'shutdown'});put('end',2000,{reason:'shutdown'});
  assert.equal(r.summary().complete,true);
 });
+
+test('explicit tape trade gap prevents contacts until flow baseline is rebuilt',()=>{
+ const events=[],r=makeReplay(e=>events.push(e));let seq=0;
+ const put=(kind,at,extra={})=>r.apply({kind,at,seq:++seq,...extra});
+ put('start',1000,{schema:1});put('seed',1000,{key:'x'});put('levels',1000,{key:'x',levels:[{id:'a',p:100,side:'LONG',reaction:3}]});
+ const tick=(p,at)=>{put('book',at,{key:'x',book:normalizeBook([[p-.01,10]],[[p+.01,10]],at,at)});put('trade',at,{key:'x',trade:{p,q:5,side:'SELL',exchangeAt:at}})};
+ tick(101,1100);put('trade_gap',1200,{key:'x',reason:'trade_stale_packet'});tick(100,1300);assert.equal(events.filter(e=>e.type==='contact').length,0);
+ for(let i=2;i<=14;i++)tick(101,i*1000);
+ tick(100,14100);assert.equal(events.filter(e=>e.type==='contact').length,1);
+ assert.equal(events.filter(e=>e.type==='trade_flow_interrupted').length,1);
+});
