@@ -17,6 +17,19 @@ export function reduceAudit(state,e,now){
     const next={...p,remaining:e.remaining,exitUsd:p.exitUsd+e.fill.usd,impactUsd:(p.impactUsd??0)+impact};
     if(!Number.isFinite(next.exitUsd)||!Number.isFinite(next.impactUsd))return invalid();
     if(e.position&&(!Number.isFinite(e.position.exitUsd)||Math.abs(next.exitUsd-e.position.exitUsd)>1e-6||e.position.id!==e.id||e.position.remaining!==undefined&&(!Number.isFinite(e.position.remaining)||Math.abs(next.remaining-e.position.remaining)>Math.max(1e-8,p.qty*1e-8))))return invalid();
+    const ledger=e.position?.exitLiquidity;
+    if(p.exitLiquidity&&!ledger)return invalid();
+    if(ledger){
+      if(ledger.version!==1||!Number.isFinite(ledger.exchangeAt)||!Array.isArray(ledger.debits)||ledger.debits.some(x=>!Array.isArray(x)||x.length!==2||!x.every(Number.isFinite)||x[0]<=0||x[1]<=0)||new Set(ledger.debits.map(x=>x[0])).size!==ledger.debits.length)return invalid();
+      if(p.exitLiquidity&&ledger.exchangeAt<p.exitLiquidity.exchangeAt||p.exitLiquidity&&ledger.exchangeAt===p.exitLiquidity.exchangeAt&&e.fill.qty>0)return invalid();
+      if(e.fill.qty>0&&(!Array.isArray(e.fill.levels)||e.fill.levels.some(x=>!Array.isArray(x)||x.length!==2||!x.every(Number.isFinite)||x[0]<=0||x[1]<=0)||Math.abs(e.fill.levels.reduce((n,x)=>n+x[1],0)-e.fill.qty)>Math.max(1e-8,p.qty*1e-8)||e.fill.exchangeAt!==ledger.exchangeAt))return invalid();
+      const debits=new Map(ledger.debits);
+      if(e.fill.qty>0&&e.fill.levels.some(([price,qty])=>(debits.get(price)??0)+1e-9<qty))return invalid();
+      next.exitLiquidity={version:1,exchangeAt:ledger.exchangeAt,debits:ledger.debits.map(x=>[...x])};
+    }
+    if(e.position?.exitLiquidityStats)next.exitLiquidityStats={...e.position.exitLiquidityStats};
+    if(e.position?.exitDecision)next.exitDecision={...e.position.exitDecision};
+    if(e.position?.exitExecution)next.exitExecution={...e.position.exitExecution};
     if(e.position?.chart)next.chart=e.position.chart;
     row.position=next;
   }
