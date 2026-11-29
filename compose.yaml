@@ -2,6 +2,12 @@ services:
   tap:
     build: .
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    stop_grace_period: 30s
     environment:
       MAX_TRADE_PRINTS: ${MAX_TRADE_PRINTS:-16384}
       ADAPTIVE_PROFIT: ${ADAPTIVE_PROFIT:-0}
