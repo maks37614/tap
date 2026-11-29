@@ -58,6 +58,12 @@ function opposingGroup(evidence){
   const state=['observed_obstacle','unknown','no_observed_obstacle'].includes(evidence?.state)?evidence.state:'legacy_missing';
   return byOpposingDepth[state]??={signals:0,entries:0,closed:0,wins:0,net:0,fees:0};
 }
+const byFlowEfficiency=Object.create(null),efficiencySignals=new Set();
+const efficiencyStates=['adverse_effective','sustained_inefficiency','favorable_exhaustion','favorable_effective','insufficient','neutral'];
+function efficiencyGroup(evidence){
+ const state=efficiencyStates.includes(evidence?.state)?evidence.state:'legacy_missing';
+ return byFlowEfficiency[state]??={signals:0,entries:0,closed:0,wins:0,net:0,fees:0,efficiencyExits:0,observedTransitions:{}};
+}
 const byImpulse=Object.create(null),impulseSignals=new Set();
 const impulseGroup=state=>byImpulse[['accelerating','stalled','renewed_pressure','neutral','insufficient'].includes(state)?state:'unknown']??={signals:0,entries:0,closed:0,wins:0,net:0,fees:0,transitions:{accelerating:0,stalled:0,renewed_pressure:0}};
 const orderRejections=Object.create(null),timing=Object.create(null),postExit=Object.create(null),studied=new Set();let postExitAborted=0;
@@ -83,6 +89,7 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
   if(e.type==='signal'){
     if(e.id&&!levelSignals.has(e.id)){levelSignals.add(e.id);for(const g of levelGroups(fromLevel(e.level)))g.signals++}
     if(e.id&&!opposingSignals.has(e.id)){opposingSignals.add(e.id);opposingGroup(e.evidence?.opposingDepth).signals++}
+    if(e.id&&!efficiencySignals.has(e.id)){efficiencySignals.add(e.id);efficiencyGroup(e.evidence?.flowEfficiency).signals++}
     if(e.id&&!impulseSignals.has(e.id)){impulseSignals.add(e.id);impulseGroup(e.evidence?.impulse?.state).signals++}
     if(contacts.has(e.id))byLevel[contacts.get(e.id)].signals++;
     if(e.id&&!signalsById.has(e.id)){
@@ -101,7 +108,7 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
   if(e.type==='entry'&&e.position?.id&&!open.has(e.position.id)&&!closed.has(e.position.id)){
     duration('contactToSignalMs',e.position.signalAt-e.position.contactAt);duration('signalToEntryMs',e.position.at-e.position.signalAt);duration('contactToEntryMs',e.position.at-e.position.contactAt);
     for(const g of levelGroups(e.position.levelContext??{tf:e.position.levelTf})){g.entries++;const x=e.position.stopRisk;if(x?.available&&Number.isFinite(x.estimatedLossPct)){g.estimatedSamples++;g.estimatedSum+=x.estimatedLossPct}}
-    opposingGroup(e.position.signalOpposingDepth).entries++;
+    opposingGroup(e.position.signalOpposingDepth).entries++;efficiencyGroup(e.position.entryFlowEfficiency).entries++;
     open.set(e.position.id,{key:e.key,position:e.position});impulseGroup(e.position.entryImpulse).entries++;
     const scenario=e.position.scenario??signalsById.get(e.position.id)??'unknown';
     const g=byScenario[scenario]??={signals:0,entries:0,closed:0,wins:0,losses:0,net:0,positive:0,negative:0,fees:0,netExcursionSamples:0,peakNetPctSum:0,worstNetPctSum:0};g.entries++;
@@ -114,6 +121,7 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
     const entry=open.get(e.id);
     for(const g of levelGroups(entry.position.levelContext??{tf:entry.position.levelTf})){g.closed++;g.wins+=Number(e.net>0);g.net+=e.net;g.fees+=e.fees;if(e.reason==='stop'){g.stops++;const x=entry.position.stopRisk;if(x?.available&&Number.isFinite(x.estimatedLossPct)&&entry.position.entryUsd>0){g.stopCompareSamples++;g.stopErrorSum+=-100*e.net/entry.position.entryUsd-x.estimatedLossPct}}}
     const og=opposingGroup(entry.position.signalOpposingDepth);og.closed++;og.wins+=Number(e.net>0);og.net+=e.net;og.fees+=e.fees;
+    const fg=efficiencyGroup(entry.position.entryFlowEfficiency);fg.closed++;fg.wins+=Number(e.net>0);fg.net+=e.net;fg.fees+=e.fees;fg.efficiencyExits+=Number(e.reason==='flow_efficiency_fade');for(const k of efficiencyStates)if(Number.isSafeInteger(e.position?.flowEfficiencyTransitions?.[k])&&e.position.flowEfficiencyTransitions[k]>0)fg.observedTransitions[k]=(fg.observedTransitions[k]??0)+1;
     const ig=impulseGroup(entry.position.entryImpulse);ig.closed++;ig.net+=e.net;ig.fees+=e.fees;ig.wins+=Number(e.net>0);
     for(const k of Object.keys(ig.transitions)){const n=e.position?.impulseTransitions?.[k];if(Number.isSafeInteger(n)&&n>=0)ig.transitions[k]+=n}
     const scenario=e.position?.scenario??entry.position.scenario??signalsById.get(e.id)??'unknown';
@@ -130,9 +138,10 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
 for(const g of Object.values(byScenario)){g.winRate=g.closed?g.wins/g.closed:null;g.profitFactor=g.negative?g.positive/g.negative:null;g.avgPeakNetPct=g.netExcursionSamples?g.peakNetPctSum/g.netExcursionSamples:null;g.avgWorstNetPct=g.netExcursionSamples?g.worstNetPctSum/g.netExcursionSamples:null}
 for(const g of Object.values(postExit))for(const h of Object.values(g.horizons)){h.meanDeltaPct=h.observed?h.sumDeltaPct/h.observed:null;h.betterRate=h.observed?h.better/h.observed:null;delete h.sumDeltaPct}
 for(const g of Object.values(byOpposingDepth)){g.winRate=g.closed?g.wins/g.closed:null;g.avgNet=g.closed?g.net/g.closed:null}
+for(const g of Object.values(byFlowEfficiency)){g.winRate=g.closed?g.wins/g.closed:null;g.avgNet=g.closed?g.net/g.closed:null}
 for(const g of Object.values(byImpulse)){g.winRate=g.closed?g.wins/g.closed:null;g.avgNet=g.closed?g.net/g.closed:null}
 for(const g of Object.values(levelCohorts)){g.winRate=g.closed?g.wins/g.closed:null;g.avgNet=g.closed?g.net/g.closed:null;g.meanEstimatedLossPct=g.estimatedSamples?g.estimatedSum/g.estimatedSamples:null;g.meanStopLossEstimationErrorPct=g.stopCompareSamples?g.stopErrorSum/g.stopCompareSamples:null;delete g.estimatedSum;delete g.stopErrorSum}
 for(const g of Object.values(standalone))for(const h of Object.values(g.horizons)){h.meanMovePct=h.observed?h.sumMove/h.observed:null;h.meanPeakPct=h.observed?h.sumPeak/h.observed:null;h.meanWorstPct=h.observed?h.sumWorst/h.observed:null;delete h.sumMove;delete h.sumPeak;delete h.sumWorst}
 for(const g of Object.values(exactWalls.drainAlerts))g.meanLatencyMs=g.latencyCount?g.latencySumMs/g.latencyCount:null;
 for(const g of Object.values(corridorMotion.byClearance))g.meanLatencyMs=g.latencyCount?g.latencySumMs/g.latencyCount:null;
-console.log(JSON.stringify({counts,corridorMotion,byOpposingDepth,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
+console.log(JSON.stringify({counts,byFlowEfficiency,corridorMotion,byOpposingDepth,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
