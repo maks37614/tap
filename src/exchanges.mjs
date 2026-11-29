@@ -17,8 +17,8 @@ export async function universeRows(venue,min){
     const info=await get(venue,'/fapi/v1/exchangeInfo');
     const contracts=info.symbols.filter(x=>x.status==='TRADING'&&x.contractType==='PERPETUAL'&&x.quoteAsset==='USDT');
     const valid=new Set(contracts.map(x=>x.symbol));rulesBySymbol=new Map(contracts.map(x=>[x.symbol,binanceRules(x)]));
-    const premium=await get(venue,'/fapi/v1/premiumIndex');marks=new Map(premium.map(x=>[x.symbol,{price:+x.markPrice,at:+x.time}]));
     rows=(await get(venue,'/fapi/v1/ticker/24hr')).filter(x=>valid.has(x.symbol)).map(x=>[x.symbol,+x.quoteVolume]);
+    marks=new Map();try{const premium=await get(venue,'/fapi/v1/premiumIndex');if(Array.isArray(premium))marks=new Map(premium.map(x=>[x.symbol,{price:+x.markPrice,at:+x.time}]))}catch{/* Unknown mark blocks entries, not universe membership. */}
   }else{
     const valid=new Set();let cursor='';
     do{const r=(await get(venue,'/v5/market/instruments-info?category=linear&limit=1000&cursor='+encodeURIComponent(cursor))).result;
