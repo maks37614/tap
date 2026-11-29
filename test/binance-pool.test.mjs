@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createBinancePool} from '../src/binance-pool.mjs';
+import {createBinancePool,latencyHistogram} from '../src/binance-pool.mjs';
 function fixture(capacity=20){
- let at=10000;const sockets=[],events=[];
+ let at=10000,mono=0;const sockets=[],events=[];
  class WS{
   constructor(url){this.url=url;this.readyState=0;this.handlers={};this.sent=[];sockets.push(this)}
   addEventListener(k,fn){this.handlers[k]=fn}
@@ -12,7 +12,7 @@ function fixture(capacity=20){
   close(){this.readyState=3;this.fire('close')}
   msg(data){this.fire('message',{data:JSON.stringify(data)})}
  }
- const pool=createBinancePool(e=>events.push(e),{capacity,WebSocketImpl:WS,now:()=>at,interval:()=>0,clear:()=>{}});
+ const pool=createBinancePool(e=>events.push(e),{capacity,WebSocketImpl:WS,now:()=>at,interval:()=>0,clear:()=>{},monotonic:()=>++mono});
  function hunter(){return {books:[],trades:[],resets:[],reset(r){this.resets.push(r)},onBook(b){this.books.push(b)},onTrade(t){this.trades.push(t)}}}
  return {pool,sockets,events,hunter,setTime(t){at=t}};
 }
@@ -43,5 +43,25 @@ test('one shard disconnect resets its symbols only; depth watchdog is per symbol
  f.setTime(12600);f.pool.tick();assert.equal(a.resets.at(-1),'symbol_depth_timeout');assert.equal(b.resets.length,0);
  f.sockets[0].close();assert.equal(b.resets.at(-1),'socket_closed');assert.equal(c.resets.length,0);
  f.setTime(14000);f.pool.tick();assert.equal(f.sockets.length,6);assert.equal(f.pool.stats().symbols,3);
+ f.pool.close();
+});
+
+test('bounded histogram uses signed latency and reports upper bucket p95',()=>{
+ const h=latencyHistogram([-10,0,10,100]);for(let i=0;i<95;i++)h.add(4);for(let i=0;i<5;i++)h.add(80);h.add(NaN);
+ const x=h.snapshot();assert.equal(x.count,100);assert.equal(x.p95Upper,10);assert.equal(x.max,80);
+ const signed=latencyHistogram([-10,0,10]);signed.add(-5);assert.equal(signed.snapshot().mean,-5);
+});
+test('feed diagnostics distinguish accepted, stale, duplicate, gap and waiting subscriptions',()=>{
+ const f=fixture(),a=f.hunter(),b=f.hunter();f.pool.add('A',a);f.pool.add('B',b);f.sockets.forEach(x=>x.open());
+ const [depth,trade]=f.sockets;
+ depth.msg({data:{s:'A',u:1,pu:0,T:9990,b:[[99,1]],a:[[101,1]]}});
+ depth.msg({data:{s:'A',u:1,pu:0,T:9990,b:[[99,1]],a:[[101,1]]}});
+ depth.msg({data:{s:'A',u:3,pu:2,T:9995,b:[[99,1]],a:[[101,1]]}});
+ trade.msg({data:{s:'A',a:1,T:9950,p:100,q:2,m:false}});
+ trade.msg({data:{s:'A',a:1,T:9950,p:100,q:2,m:false}});
+ trade.msg({data:{s:'A',a:2,T:7000,p:100,q:2,m:false}});
+ const x=f.pool.stats();assert.equal(x.counters.depthAccepted,2);assert.equal(x.counters.depthDuplicate,1);assert.equal(x.counters.depthGaps,1);assert.equal(x.counters.tradeAccepted,1);assert.equal(x.counters.tradeDuplicate,1);assert.equal(x.counters.tradeStale,1);
+ assert.equal(x.exchangeLagMs.trade.mean,50);assert.equal(x.handlerSampleMs.trade.mean,1);assert.equal(x.health.depthFresh,1);assert.equal(x.health.waitingDepth,1);assert.equal(x.health.tradeFresh,1);
+ f.setTime(26000);assert.equal(f.pool.stats().health.waitingDepthOver15s,1);
  f.pool.close();
 });
