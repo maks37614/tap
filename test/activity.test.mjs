@@ -42,3 +42,9 @@ test('a failed middle AV probe never blocks later qualifying symbols',async()=>{
  assert.equal(results[1].failed,true);assert.equal(results[1].eligibility.allowed,false);
  assert.equal(results[2].eligibility.allowed,true);
 });
+
+test('market eligibility preserves execution metadata without excluding volume and AV qualified symbols',()=>{
+ const now=420000,ticker={at:now,quoteVolume:100000000,rules:{tickSize:.01},mark:{price:100,at:now}};
+ const e=marketEligibility(ticker,{at:now,av1m:100000},now);assert.equal(e.allowed,true);assert.equal(e.rules.tickSize,.01);assert.equal(e.mark.price,100);
+ const unknown=marketEligibility({...ticker,mark:null},{at:now,av1m:100000},now);assert.equal(unknown.allowed,true);assert.equal(unknown.mark,null);
+});
