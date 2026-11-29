@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,opposingDepthEvidence,corridorChange,CorridorStudy,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,opposingDepthEvidence,corridorChange,CorridorStudy,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,flowEfficiency,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -798,4 +798,34 @@ test('corridor study aborts across invalid depth interval and cannot infer later
  c.book(b,2000,{p:100.1,at:2000});assert.equal(c.snapshot().aborted,'depth_interval_gap');
  assert.equal(c.snapshot().firstClearance,null);assert.ok(c.snapshot().unknownTradeUsd>0);
  c.trade({p:100.5,q:1,side:'BUY',exchangeAt:2100},2100);assert.equal(c.snapshot().afterClearance,null);
+});
+
+test('flow response distinguishes distributed effective buying from large volume without progress',()=>{
+ const rows=[510,610,710,760,860,960].map((at,i)=>({at,p:100+i*.025,usd:400,side:'BUY'}));
+ assert.equal(flowEfficiency(rows,'LONG',1000,1000,.02).state,'favorable_effective');
+ const stalled=rows.map(t=>({...t,p:100}));
+ assert.equal(flowEfficiency(stalled,'LONG',1000,1000,.02).state,'sustained_inefficiency');
+ const concentrated=stalled.map((t,i)=>({...t,usd:i%3===0?100000:1}));
+ assert.equal(flowEfficiency(concentrated,'LONG',1000,1000,.02).state,'insufficient');
+ assert.equal(flowEfficiency(stalled.map(t=>({...t,at:950})),'LONG',1000,1000,.02).state,'insufficient');
+});
+test('efficiency exhaustion needs earlier effective progress and later distributed reduced flow; mirrors short',()=>{
+ const rows=[510,610,710,760,860,960].map((at,i)=>({at,p:i<3?100-i*.025:99.95,usd:i<3?1000:200,side:'SELL'}));
+ assert.equal(flowEfficiency(rows,'SHORT',1000,1000,.02).state,'favorable_exhaustion');
+ assert.equal(flowEfficiency(rows,'LONG',1000,1000,.02).state,'neutral');
+ assert.equal(flowEfficiency(rows,'SHORT',1000,1000,.02,750).state,'neutral');
+ assert.equal(flowEfficiency(rows,'SHORT',1000,1000,.02,850).state,'insufficient');
+ assert.equal(flowEfficiency(rows.slice(0,3),'SHORT',1000,1000,.02).state,'insufficient');
+});
+test('experimental efficiency fade requires positive executable net, post-entry evidence and opt-in',()=>{
+ for(const enabled of [false,true]){
+  const events=[],h=new Hunter('x',e=>events.push(e),{mode:'paper',feeBps:6,impactBps:0,latency:150,efficiencyExit:enabled});
+  h.pos={id:'a',side:'LONG',entry:100,entryUsd:100,exitUsd:0,qty:1,remaining:1,stop:99,at:1000,peak:0,target:.9};
+  h.onBook(normalizeBook([[100.4,10]],[[100.41,10]],1100,1100),1100);
+  h.baseline=Array(12).fill(1000);h.baselineMedian=1000;h.bucket=1;
+  for(const at of [1510,1610,1710,1760,1860,1960])h.onTrade({p:100.32,q:4,side:'BUY',exchangeAt:at},at);
+  h.onBook(normalizeBook([[100.32,10]],[[100.33,10]],2000,2000),2000);
+  assert.equal(h.pending?.reason,enabled?'flow_efficiency_fade':undefined);
+  if(enabled){assert.equal(events.find(e=>e.type==='exit_signal').efficiency.state,'sustained_inefficiency');h.onBook(normalizeBook([[100.31,10]],[[100.32,10]],2150,2150),2150);assert.equal(h.pos,null);assert.ok(events.some(e=>e.type==='closed'&&e.net>0))}
+ }
 });
