@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeBook,sweep,levelsFrom,depthMetrics,opposingDepthEvidence,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
+import {normalizeBook,sweep,levelsFrom,depthMetrics,opposingDepthEvidence,corridorChange,CorridorStudy,Hunter,sessionLevels,reactionPlan,compression,updateApproach,stressFill,wallChanges,reactionType,flowRegime,executableMark,appendTradeBar,absorptionSpeed,signalQuality,reactionProfile,contextualReactionProfile,reviewLevel,reviewHistory,tradeFlowWindows,roundPriceEvidence,VisibleWalls,standaloneCandidates,StandaloneStudies,WallStudy,exactPriceDepth,wallDepletionEvidence,wallContinuity,matchDepthInterval,profitProtection,postExitMark,updateExitStudy,impulseEvidence,stopRiskEstimate,sizeByRisk} from '../src/core.mjs';
 test('book rejects crossing and sorts sides',()=>{assert.equal(normalizeBook([[101,2]],[[100,2]],0,0),null);const b=normalizeBook([[99,2],[100,1]],[[102,2],[101,1]],0,0);assert.equal(b.mid,100.5);assert.equal(b.bids[0][0],100)});
 test('market sweep uses multiple levels and exposes partial fills',()=>{const b=normalizeBook([[99,5]],[[100,1],[101,2]],0,0);assert.equal(sweep(b,'BUY',2).avg,100.5);assert.equal(sweep(b,'BUY',5).qty,3)});
 test('level cannot use unclosed candle',()=>{const candles=[102,101,98,100,101,103].map((p,i)=>({t:i*3600000,l:p,h:p+1,c:p+0.5}));assert.equal(levelsFrom({'1h':candles},5*3600000).length,0);assert.ok(levelsFrom({'1h':candles},6*3600000).some(l=>l.side==='LONG'&&l.p===98))});
@@ -761,4 +761,41 @@ test('opposing guard denies a qualified signal with a persistent visible obstacl
  h.onTrade({p:100.09,q:30,side:'BUY',exchangeAt:12502},12502);
  assert.equal(c.rejectionCounts.opposing_wall,1);assert.equal(c.signaled,false);assert.equal(h.pending,null);
  assert.equal(events.filter(e=>e.type==='signal').length,1);
+});
+
+test('corridor clearance separates matched turnover from unexplained reduction',()=>{
+ const b=(qty,at)=>normalizeBook([[99.99,1]],[[100.01,1],...(qty?[[100.1,qty]]:[]),[100.5,1]],at,at);
+ const a=b(3000,1000),next=b(0,1100),prints=[{p:100.1,q:2500,exchangeAt:1050}];
+ const x=corridorChange(a,next,'LONG',100,100.4,200000,prints);
+ assert.equal(x.state,'trade_supported_clearance');assert.equal(x.cleared,true);assert.equal(x.matchedUsd,250250);
+ assert.equal(corridorChange(a,next,'LONG',100,100.4,200000,[]).state,'unexplained_clearance');
+ const partial=normalizeBook([[99.99,1]],[[100.01,1],[100.2,1]],1100,1100);
+ assert.equal(corridorChange(a,partial,'LONG',100,100.4,200000,prints).cleared,false);
+});
+test('corridor detects redistribution without assuming the same owner and ignores loss of visibility',()=>{
+ const a=normalizeBook([[99.99,1]],[[100.01,1],[100.1,3000],[100.5,1]],1000,1000);
+ const b=normalizeBook([[99.99,1]],[[100.01,1],[100.2,3000],[100.5,1]],1100,1100);
+ assert.equal(corridorChange(a,b,'LONG',100,100.4,200000,[]).state,'redistribution_proxy');
+ const outside=normalizeBook([[100.14,1]],[[100.15,1],[100.5,1]],1100,1100);
+ const x=corridorChange(a,outside,'LONG',100,100.4,200000,[]);
+ assert.equal(x.state,'unknown');assert.equal(x.cleared,false);assert.equal(x.removedUsd,0);assert.ok(x.unknownDepthUsd>0);
+});
+test('short corridor mirrors long; only post-clearance trades establish outcome',()=>{
+ const a=normalizeBook([[99.99,1],[99.9,3000],[99.5,1]],[[100.01,1]],1000,1000);
+ const b=normalizeBook([[99.99,1],[99.5,1]],[[100.01,1]],1100,1100);
+ const c=new CorridorStudy('SHORT',100,99.6,200000,a,1000);
+ c.trade({p:99.9,q:3000,side:'SELL',exchangeAt:1050},1050);
+ c.book(b,1100,{p:100,at:1050});
+ assert.equal(c.snapshot().firstClearance.state,'trade_supported_clearance');
+ c.trade({p:99.8,q:1,side:'SELL',exchangeAt:1100},1100);assert.equal(c.snapshot().afterClearance,null);
+ c.trade({p:99.8,q:1,side:'SELL',exchangeAt:1150},1150);assert.equal(c.snapshot().afterClearance.type,'favorable');
+});
+test('corridor study aborts across invalid depth interval and cannot infer later clearance',()=>{
+ const a=normalizeBook([[99.99,1]],[[100.01,1],[100.1,3000],[100.5,1]],1000,1000);
+ const b=normalizeBook([[99.99,1]],[[100.01,1],[100.5,1]],2000,2000);
+ const c=new CorridorStudy('LONG',100,100.4,200000,a,1000);
+ c.trade({p:100.1,q:3000,side:'BUY',exchangeAt:1500},1500);
+ c.book(b,2000,{p:100.1,at:2000});assert.equal(c.snapshot().aborted,'depth_interval_gap');
+ assert.equal(c.snapshot().firstClearance,null);assert.ok(c.snapshot().unknownTradeUsd>0);
+ c.trade({p:100.5,q:1,side:'BUY',exchangeAt:2100},2100);assert.equal(c.snapshot().afterClearance,null);
 });
