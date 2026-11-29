@@ -41,11 +41,12 @@ function levelGroups(l){
   return keys.map(k=>levelCohorts[k]??={contacts:0,signals:0,entries:0,closed:0,wins:0,stops:0,net:0,fees:0,estimatedSamples:0,estimatedSum:0,stopCompareSamples:0,stopErrorSum:0});
 }
 const fromLevel=l=>({tf:l?.tf,session:l?.session,round:l?.round?.near,confluence:Array.isArray(l?.sources)?l.sources.length>1:undefined,historyCoverage:l?.historyReview?.coverage});
-const corridorMotion={studies:0,aborted:0,clearances:0,transitions:Object.create(null),byClearance:Object.create(null)},corridorSeen=new Set();
+const corridorMotion={studies:0,aborted:0,partial:0,observedToHorizon:0,clearances:0,transitions:Object.create(null),byClearance:Object.create(null)},corridorSeen=new Set();
 function corridorOutcome(e){
  const x=e.corridorMotion;if(!e.id||corridorSeen.has(e.id)||x?.version!=='corridor_motion_v1')return;
  corridorSeen.add(e.id);corridorMotion.studies++;
  if(x.aborted){corridorMotion.aborted++;return}
+ if(x.coverage==='observed_to_horizon')corridorMotion.observedToHorizon++;else corridorMotion.partial++;
  for(const k of ['unknown','redistribution_proxy','trade_supported_clearance','unexplained_clearance','wall_reduction','new_obstacle','unchanged'])if(Number.isSafeInteger(x.transitions?.[k])&&x.transitions[k]>0)corridorMotion.transitions[k]=(corridorMotion.transitions[k]??0)+1;
  const state=x.firstClearance?.state;
  if(!['trade_supported_clearance','unexplained_clearance'].includes(state))return;
