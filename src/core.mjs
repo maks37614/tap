@@ -217,7 +217,7 @@ export function opposingDepthEvidence(book,side,price,plan,walls,now,favorableUs
 export function corridorChange(previous,next,side,anchor,end,threshold,prints){
   const dir=side==='LONG'?1:-1,key=dir===1?'asks':'bids';
   const m=matchDepthInterval(prints,previous,next);
-  const empty={state:'unknown',removedUsd:0,matchedUsd:0,unexplainedUsd:0,addedUsd:0,unknownDepthUsd:0,unknownTradeUsd:m.unknownUsd+m.matchedWindowUsd,lateUsd:m.lateUsd,carry:m.carry,cleared:false};
+  const empty={state:'unknown',valid:false,removedUsd:0,matchedUsd:0,unexplainedUsd:0,addedUsd:0,unknownDepthUsd:0,unknownTradeUsd:m.unknownUsd+m.matchedWindowUsd,lateUsd:m.lateUsd,carry:m.carry,cleared:false};
   if(!m.valid||!previous[key]?.length||!next[key]?.length)return empty;
   const a=previous[key],b=next[key],inBand=p=>dir*(p-anchor)>=0&&dir*(end-p)>=0;
   const inside=(rows,p)=>p>=Math.min(rows[0][0],rows.at(-1)[0])&&p<=Math.max(rows[0][0],rows.at(-1)[0]);
@@ -240,7 +240,7 @@ export function corridorChange(previous,next,side,anchor,end,threshold,prints){
   const coverage=dir*(b.at(-1)[0]-end)>=0;
   const cleared=oldWalls.length>0&&removedWalls===oldWalls.length&&!unknownOld&&newWalls.length===0&&coverage;
   const state=unknownOld||unknownNew?'unknown':removedWalls&&addedWalls?'redistribution_proxy':cleared?(matchedUsd>=removedUsd*.5?'trade_supported_clearance':'unexplained_clearance'):removedWalls?'wall_reduction':addedWalls?'new_obstacle':'unchanged';
-  return {state,removedUsd,matchedUsd,unexplainedUsd,addedUsd,unknownDepthUsd,unknownTradeUsd:0,lateUsd:m.lateUsd,carry:m.carry,cleared,coverage,oldWallCount:oldWalls.length,newWallCount:newWalls.length};
+  return {state,valid:true,removedUsd,matchedUsd,unexplainedUsd,addedUsd,unknownDepthUsd,unknownTradeUsd:0,lateUsd:m.lateUsd,carry:m.carry,cleared,coverage,oldWallCount:oldWalls.length,newWallCount:newWalls.length};
 }
 export class CorridorStudy{
   constructor(side,anchor,end,threshold,book,at){
@@ -262,6 +262,7 @@ export class CorridorStudy{
     this.previous=book;this.prints=x.carry;
     for(const k of ['unknownDepthUsd','unknownTradeUsd','lateUsd','removedUsd','matchedUsd','unexplainedUsd','addedUsd'])this[k]+=x[k];
     if(x.state!==this.lastState){this.transitions[x.state]=(this.transitions[x.state]??0)+1;this.lastState=x.state}
+    if(!x.valid){this.aborted='depth_interval_gap';return}
     if(x.cleared&&!this.firstClearance&&lastTrade&&now>=lastTrade.at&&now-lastTrade.at<=500)this.firstClearance={at:now,price:lastTrade.p,state:x.state};
   }
   snapshot(){return {version:'corridor_motion_v1',anchor:this.anchor,end:this.end,threshold:this.threshold,state:this.lastState,transitions:{...this.transitions},firstClearance:this.firstClearance,afterClearance:this.afterClearance,removedUsd:this.removedUsd,matchedUsd:this.matchedUsd,unexplainedUsd:this.unexplainedUsd,addedUsd:this.addedUsd,unknownDepthUsd:this.unknownDepthUsd,unknownTradeUsd:this.unknownTradeUsd,lateUsd:this.lateUsd,overflowUsd:this.overflowUsd,pendingUsd:this.prints.reduce((n,t)=>n+t.p*t.q,0),aborted:this.aborted??null}}
@@ -718,7 +719,7 @@ export class Hunter{
     this.exitStudies.clear();
     if(this.pos){if(this.pos.chart)this.pos.chart.gap=true;this.log('unresolved',{reason,position:this.pos});this.blocked=true;if(this.config.recoverPositions)this.recovery={...this.pos};this.pos=null}
     if(this.pending)this.log('order_rejected',{reason,order:this.pending});
-    for(const c of this.contacts.values())this.log('contact_aborted',{reason,id:c.id,level:c.level,samples:c.samples});
+    for(const c of this.contacts.values()){if(c.corridorStudy&&now-c.corridorStudy.at<=10000)c.corridorStudy.aborted=reason;this.log('contact_aborted',{reason,id:c.id,level:c.level,samples:c.samples,corridorMotion:c.corridorStudy?.snapshot()??null})}
     this.book=null;this.pending=null;this.contacts.clear();this.trades=[];this.flowCache=null;this.impulseCache=null;this.regimeCache=null;this.baseline=[];this.baselineMedian=0;this.bucket=null;this.bucketUsd=0;this.armed.clear();this.approaches.clear();this.lastTrade=null;this.priceSamples=[];this.lastPriceBucket=null;this.tradeSizes=[];this.sizeBucket=null;this.sizeBase=0;this.sizeReady=false;
   }
   pruneTradeWindow(now){
