@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {minuteActivity,probeBatch,rankActivity,marketEligibility,marketCoverage,probeMarketBatch} from '../src/activity.mjs';
+import {minuteActivity,probeBatch,rankActivity,marketEligibility,marketCoverage,coverageSnapshot,probeMarketBatch} from '../src/activity.mjs';
 test('activity excludes current candle and requires six complete consecutive minutes',()=>{
  const now=420000,rows=Array.from({length:7},(_,i)=>({t:(i+1)*60000,usd:i===5?600: i===6?999999:100}));
  const a=minuteActivity(rows,now);assert.equal(a.lastUsd,600);assert.equal(a.av1m,1100/6);assert.equal(a.spike,6);
@@ -47,4 +47,12 @@ test('market eligibility preserves execution metadata without excluding volume a
  const now=420000,ticker={at:now,quoteVolume:100000000,rules:{tickSize:.01},mark:{price:100,at:now}};
  const e=marketEligibility(ticker,{at:now,av1m:100000},now);assert.equal(e.allowed,true);assert.equal(e.rules.tickSize,.01);assert.equal(e.mark.price,100);
  const unknown=marketEligibility({...ticker,mark:null},{at:now,av1m:100000},now);assert.equal(unknown.allowed,true);assert.equal(unknown.mark,null);
+});
+
+test('current coverage separates missing, expired, denied, loading and connected-but-stale symbols',()=>{
+ const pool=['A','B','C','D','E','F'],now=1000;
+ const eligibility=new Map([['A',{allowed:true,until:2000}],['B',{allowed:true,until:2000}],['C',{allowed:true,until:2000}],['D',{allowed:true,until:1000}],['E',{allowed:false,reason:'av_below_floor'}]]);
+ const hunters=new Map([['A',{fresh:()=>true,blocked:false}],['B',{fresh:()=>true,blocked:true}],['D',{fresh:()=>true,blocked:false}]]);
+ const x=coverageSnapshot(pool,eligibility,hunters,now);
+ assert.equal(x.poolSize,6);assert.equal(x.qualifiedNow,3);assert.equal(x.loadedNow,2);assert.equal(x.liveNow,1);assert.equal(x.loadedNotLive,1);assert.equal(x.awaitingLoad,1);assert.equal(x.expired,1);assert.equal(x.unprobed,1);assert.equal(x.deniedByReason.av_below_floor,1);
 });
