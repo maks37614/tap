@@ -344,19 +344,23 @@ export function impulseEvidence(trades,side,now,baseline){
 // Directional response per quote turnover; an association, not causal order impact.
 // Two disjoint 250ms windows. Require distributed prints rather than one large trade.
 export function flowEfficiency(trades,side,now,baseline,spread=0,after=-Infinity){
-  const dir=side==='LONG'?1:-1,bins=[[],[]];
-  for(const t of trades){const age=now-t.at;if(age<0||age>=500||t.at<=after||!Number.isFinite(t.p)||t.p<=0||!Number.isFinite(t.usd)||t.usd<=0||!['BUY','SELL'].includes(t.side))continue;bins[Math.floor(age/250)].push(t)}
+  const dir=side==='LONG'?1:-1;
+  const bins=Array.from({length:2},()=>({count:0,first:null,last:null,firstAt:Infinity,lastAt:-Infinity,favorable:0,adverse:0,maxF:0,maxA:0,fTimes:new Set(),aTimes:new Set()}));
+  for(const t of trades){
+    const age=now-t.at;if(age<0||age>=500||t.at<=after||!Number.isFinite(t.p)||t.p<=0||!Number.isFinite(t.usd)||t.usd<=0||!['BUY','SELL'].includes(t.side))continue;
+    const b=bins[Math.floor(age/250)];b.count++;
+    if(t.at<b.firstAt){b.first=t.p;b.firstAt=t.at}
+    if(t.at>=b.lastAt){b.last=t.p;b.lastAt=t.at}
+    if(t.side===(dir===1?'BUY':'SELL')){b.favorable+=t.usd;b.maxF=Math.max(b.maxF,t.usd);b.fTimes.add(Math.floor(t.at/25))}
+    else{b.adverse+=t.usd;b.maxA=Math.max(b.maxA,t.usd);b.aTimes.add(Math.floor(t.at/25))}
+  }
   const noise=Math.max(.01,Math.min(.03,Number.isFinite(spread)?spread*.5:0));
-  const windows=bins.map(rows=>{
-    const sorted=rows.slice().sort((a,b)=>a.at-b.at);
-    const span=sorted.length?sorted.at(-1).at-sorted[0].at:0;
-    const progress=sorted.length>=2?dir*pct(sorted.at(-1).p,sorted[0].p):null;
-    let favorable=0,adverse=0,maxF=0,maxA=0;const fTimes=new Set(),aTimes=new Set();
-    for(const t of rows){if(t.side===(dir===1?'BUY':'SELL')){favorable+=t.usd;maxF=Math.max(maxF,t.usd);fTimes.add(Math.floor(t.at/25))}else{adverse+=t.usd;maxA=Math.max(maxA,t.usd);aTimes.add(Math.floor(t.at/25))}}
-    const total=favorable+adverse,imbalance=total?(favorable-adverse)/total:null;
+  const windows=bins.map(b=>{
+    const span=b.count?b.lastAt-b.firstAt:0,progress=b.count>=2?dir*pct(b.last,b.first):null;
+    const total=b.favorable+b.adverse,imbalance=total?(b.favorable-b.adverse)/total:null;
     const response=(usd,max,times,direction)=>({usd,buckets:times.size,largestShare:usd>0?max/usd:null,distributed:usd>0&&times.size>=3&&max/usd<=.6,
       progressPer10kUsd:usd>=1000&&progress!==null?direction*progress*10000/usd:null});
-    return {spanMs:span,count:rows.length,progressPct:progress,imbalance,favorable:response(favorable,maxF,fTimes,1),adverse:response(adverse,maxA,aTimes,-1)};
+    return {spanMs:span,count:b.count,progressPct:progress,imbalance,favorable:response(b.favorable,b.maxF,b.fTimes,1),adverse:response(b.adverse,b.maxA,b.aTimes,-1)};
   });
   const classify=(w,sign)=>{
     const x=sign===1?w.favorable:w.adverse;
@@ -749,7 +753,7 @@ export class Hunter{
     this.exitStudies.clear();
     if(this.pos){if(this.pos.chart)this.pos.chart.gap=true;this.log('unresolved',{reason,position:this.pos});this.blocked=true;if(this.config.recoverPositions)this.recovery={...this.pos};this.pos=null}
     if(this.pending)this.log('order_rejected',{reason,order:this.pending});
-    for(const c of this.contacts.values()){if(c.corridorStudy&&now-c.corridorStudy.at<=10000)c.corridorStudy.aborted=reason;this.log('contact_aborted',{reason,id:c.id,level:c.level,samples:c.samples,corridorMotion:c.corridorStudy?.snapshot()??null})}
+    for(const c of this.contacts.values()){if(c.corridorStudy&&now-c.corridorStudy.at<=10000)c.corridorStudy.aborted=reason;this.log('contact_aborted',{reason,id:c.id,level:c.level,samples:c.samples,signaled:c.signaled,entryEvaluations:c.entryEvaluations??0,rejectionCounts:c.rejectionCounts,lastRejectionReasons:c.lastRejectionReasons??[],corridorMotion:c.corridorStudy?.snapshot()??null})}
     this.book=null;this.pending=null;this.contacts.clear();this.trades=[];this.flowCache=null;this.impulseCache=null;this.regimeCache=null;this.baseline=[];this.baselineMedian=0;this.bucket=null;this.bucketUsd=0;this.armed.clear();this.approaches.clear();this.lastTrade=null;this.priceSamples=[];this.lastPriceBucket=null;this.tradeSizes=[];this.sizeBucket=null;this.sizeBase=0;this.sizeReady=false;
   }
   pruneTradeWindow(now){
@@ -851,7 +855,7 @@ export class Hunter{
   sample(c,age){
     for(const ms of [100,250,500,1000,2000,3000,5000,10000,30000,60000])if(age>ms&&!(ms in c.samples))c.samples[ms]={observedMs:c.lastAt-c.at,peak:c.peak,worst:c.worst,lastPrice:c.lastPrice};
   }
-  finishContact(c){this.sample(c,60001);const {corridorStudy,...row}=c;this.log('contact_outcome',{...row,corridorMotion:corridorStudy?.snapshot()??null,contactAt:c.at,complete:true,scenario:c.scenario??reactionType(c.worst,pct(c.lastPrice,c.level.p)*(c.level.side==='LONG'?1:-1),pct(c.lastPrice,c.extreme)*(c.level.side==='LONG'?1:-1),c.profile.minRebound)});this.contacts.delete(c.id)}
+  finishContact(c){this.sample(c,60001);const {corridorStudy,depthPrints,...row}=c;this.log('contact_outcome',{...row,pendingDepthPrints:depthPrints.length,pendingDepthUsd:depthPrints.reduce((sum,t)=>sum+t.p*t.q,0),corridorMotion:corridorStudy?.snapshot()??null,contactAt:c.at,complete:true,scenario:c.scenario??reactionType(c.worst,pct(c.lastPrice,c.level.p)*(c.level.side==='LONG'?1:-1),pct(c.lastPrice,c.extreme)*(c.level.side==='LONG'?1:-1),c.profile.minRebound)});this.contacts.delete(c.id)}
   flow(l,ms,now){
     if(!this.flowCache||this.flowCache.at!==now)this.flowCache={at:now,windows:tradeFlowWindows(this.trades,now)};
     const w=this.flowCache.windows[ms];
@@ -878,7 +882,8 @@ export class Hunter{
     if(t.side===(long?'SELL':'BUY')){c.postAdverse+=t.usd;if(t.anomalous)c.largeAdverse+=t.usd;if(Math.abs(move)<=0.15){c.depthAdverse+=t.usd;c.nearAdverseUsd+=t.usd;if(c.depthPrints.length<4096)c.depthPrints.push({p:t.p,q:t.q,exchangeAt:t.exchangeAt});else c.depthAttribution.overflowUsd+=t.usd}}else {c.postFavorable+=t.usd;if(t.anomalous)c.largeFavorable+=t.usd}
     if(c.signaled&&this.pending?.kind==='entry'&&this.pending.id===c.id&&this.pending.entryTiming?.mode==='impulse'&&move<0){c.invalidated=true;this.log('order_rejected',{id:c.id,reason:'lost_reclaim_during_impulse_delay',order:this.pending});this.pending=null}
     if(c.signaled||c.invalidated||age>c.profile.maxWindowMs||age<100||!this.marketAllowed(now)||this.config.researchAllowed?.()===false)return;
-    if(!this.fresh(now)){c.rejectionCounts.stale_book=(c.rejectionCounts.stale_book??0)+1;return}
+    c.entryEvaluations=(c.entryEvaluations??0)+1;
+    if(!this.fresh(now)){c.lastRejectionReasons=['stale_book'];c.rejectionCounts.stale_book=(c.rejectionCounts.stale_book??0)+1;return}
     const flow=this.flow(l,250,now),depth=depthMetrics(this.book,l),base=this.baselineMedian;
     // Only prints received after contact can confirm the reaction. Include the contact-second
     // stream in preFlow, but never let its favorable prints certify a post-contact reversal.
@@ -901,7 +906,7 @@ export class Hunter{
     if(c.firstQualified&&this.config.entryTiming==='impulse'){
       const later=impulseEvidence(this.trades.filter(p=>p.at>c.firstQualified.at),l.side,now,base);
       evidence.entryTiming={mode:'impulse',firstQualifiedAt:c.firstQualified.at,waitMs:now-c.firstQualified.at,impulse:later};
-      if(move<0||regime.reversal||later.renewedPressure){c.invalidated=true;c.rejectionCounts.reaction_failed_while_waiting=(c.rejectionCounts.reaction_failed_while_waiting??0)+1;this.log('entry_wait_aborted',{id:c.id,reason:'renewed_pressure_or_lost_reclaim',move,firstQualifiedAt:c.firstQualified.at});return}
+      if(move<0||regime.reversal||later.renewedPressure){c.invalidated=true;c.lastRejectionReasons=['reaction_failed_while_waiting'];c.rejectionCounts.reaction_failed_while_waiting=(c.rejectionCounts.reaction_failed_while_waiting??0)+1;this.log('entry_wait_aborted',{id:c.id,reason:'renewed_pressure_or_lost_reclaim',move,firstQualifiedAt:c.firstQualified.at});return}
     }
     const reasons=[];
     if(this.baseline.length<10||base<=0)reasons.push('baseline_warmup');
@@ -918,20 +923,20 @@ export class Hunter{
     if(this.config.matchedAbsorptionOnly&&(c.matchedRefillCycles<1||!(absorptionRate.refillRatio>=.25)))reasons.push('matched_absorption_unconfirmed');
     if(regime.reversal)reasons.push('persistent_adverse_flow');
     if(!plan.eligible)reasons.push('insufficient_net_room');
-    if(reasons.length){for(const r of reasons)c.rejectionCounts[r]=(c.rejectionCounts[r]??0)+1;return}
+    if(reasons.length){c.lastRejectionReasons=reasons;for(const r of reasons)c.rejectionCounts[r]=(c.rejectionCounts[r]??0)+1;return}
     evidence.flowEfficiency=flowEfficiency(this.trades,l.side,now,base,this.book.spread,c.at);
     evidence.opposingDepth=opposingDepthEvidence(this.book,l.side,t.p,plan,this.visibleWalls,now,postFlow.favorable);
     if(this.config.corridorResearch&&!c.corridorStudy&&evidence.opposingDepth?.state==='observed_obstacle')c.corridorStudy=new CorridorStudy(l.side,t.p,evidence.opposingDepth.requiredPrice,evidence.opposingDepth.minObstacleUsd,this.book,now);
     if(c.corridorStudy)evidence.corridorMotion=c.corridorStudy.snapshot();
-    if(this.config.opposingWallGuard&&evidence.opposingDepth?.state==='observed_obstacle'){c.rejectionCounts.opposing_wall=(c.rejectionCounts.opposing_wall??0)+1;return}
+    if(this.config.opposingWallGuard&&evidence.opposingDepth?.state==='observed_obstacle'){c.lastRejectionReasons=['opposing_wall'];c.rejectionCounts.opposing_wall=(c.rejectionCounts.opposing_wall??0)+1;return}
     if(!c.firstQualified){
       c.firstQualified={at:now,price:t.p,move,quality:evidence.quality.score};
       if(this.config.entryTiming==='impulse')this.log('entry_wait',{id:c.id,level:l,firstQualified:c.firstQualified});
     }
     if(this.config.entryTiming==='impulse'){
-      if(!evidence.entryTiming?.impulse.acceleration){c.rejectionCounts.waiting_for_impulse=(c.rejectionCounts.waiting_for_impulse??0)+1;return}
+      if(!evidence.entryTiming?.impulse.acceleration){c.lastRejectionReasons=['waiting_for_impulse'];c.rejectionCounts.waiting_for_impulse=(c.rejectionCounts.waiting_for_impulse??0)+1;return}
     }else evidence.entryTiming={mode:'reaction',firstQualifiedAt:c.firstQualified.at,waitMs:0};
-    c.signaled=true;c.scenario=scenario;c.signalQuality=evidence.quality;this.log('signal',{id:c.id,level:l,price:t.p,evidence});
+    c.lastRejectionReasons=[];c.signaled=true;c.scenario=scenario;c.signalQuality=evidence.quality;this.log('signal',{id:c.id,level:l,price:t.p,evidence});
     if(this.config.mode==='paper'){
       if((this.config.minQuality??0)>evidence.quality.score){this.log('order_rejected',{id:c.id,reason:'quality_threshold',quality:evidence.quality});return}
       if(this.pos||this.pending){this.log('order_rejected',{id:c.id,reason:'symbol_busy'});return}
