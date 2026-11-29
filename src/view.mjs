@@ -18,7 +18,7 @@ export function makeView(limit=200){
     }
     if(e.type==='signal')push(signals,{id:e.id,key:e.key,at:e.at,price:e.price,level:e.level,evidence:e.evidence});
     if(e.type==='contact_outcome')for(const [r,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n)&&n>=0)rejections[r]=(rejections[r]??0)+n;
-    if(['order_rejected','feed_disconnect','error','unresolved','recovery_resumed','contact_aborted','tape_error','tape_end','symbol_quarantined','storage_guard','post_exit_aborted'].includes(e.type))push(events,{type:e.type,key:e.key??e.venue,at:e.at,reason:e.reason,id:e.id??e.order?.id});
+    if(['order_rejected','feed_disconnect','error','unresolved','recovery_resumed','contact_aborted','tape_error','tape_end','symbol_quarantined','storage_guard','post_exit_aborted','trade_flow_interrupted'].includes(e.type))push(events,{type:e.type,key:e.key??e.venue,at:e.at,reason:e.reason,id:e.id??e.order?.id});
   }
   return {apply,chart(id){return charts.get(id)??null},snapshot(){return {trades:trades.slice().reverse(),signals:signals.slice().reverse(),events:events.slice().reverse(),curve:curve.slice(),rejections:{...rejections},scenarios:{...scenarios},qualityBands:quality.snapshot(),stats:{closed,wins,losses,fees,realized,winRate:closed?wins/closed:null,profitFactor:negative?positive/negative:null}}}};
 }
@@ -27,5 +27,5 @@ export function symbolStatus(h,now=Date.now()){
   const price=h.lastTrade?.p??null;
   const nearest=price===null?null:h.levels.reduce((best,l)=>{const distance=(price/l.p-1)*100*(l.side==='LONG'?1:-1);return distance>=0&&(!best||distance<best.distance)?{p:l.p,side:l.side,tf:l.tf,score:l.score,distance}:best},null);
   return {key:h.key,price,bookAge,tradeAge,exchangeBookLag:h.book?h.book.at-h.book.exchangeAt:null,exchangeTradeLag:h.lastTrade?h.lastTrade.at-h.lastTrade.exchangeAt:null,
-    eligibility:h.eligibility??null,marketAllowed:h.marketAllowed?.(now)??true,status:h.blocked?'quarantined':h.marketAllowed?.(now)===false?'filtered':h.fresh(now)?'live':h.book?'stale':'waiting',levels:h.levels.length,nearest,contacts:h.contacts.size,exitStudies:h.exitStudies?.size??0,standaloneStudies:h.standalone?.active.size??0,approaches:h.approaches.size,position:h.pos?.id??h.recovery?.id??null};
+    eligibility:h.eligibility??null,marketAllowed:h.marketAllowed?.(now)??true,flowWarmUntil:h.flowWarmUntil??0,tradeBufferOverflows:h.tradeBufferOverflows??0,status:h.blocked?'quarantined':h.marketAllowed?.(now)===false?'filtered':h.flowReady?.(now)===false?'warming':h.fresh(now)?'live':h.book?'stale':'waiting',levels:h.levels.length,nearest,contacts:h.contacts.size,exitStudies:h.exitStudies?.size??0,standaloneStudies:h.standalone?.active.size??0,approaches:h.approaches.size,position:h.pos?.id??h.recovery?.id??null};
 }
