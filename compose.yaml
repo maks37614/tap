@@ -3,6 +3,7 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      MAX_TRADE_PRINTS: ${MAX_TRADE_PRINTS:-16384}
       ADAPTIVE_PROFIT: ${ADAPTIVE_PROFIT:-0}
       EFFICIENCY_EXIT: ${EFFICIENCY_EXIT:-0}
       CORRIDOR_RESEARCH: ${CORRIDOR_RESEARCH:-0}
