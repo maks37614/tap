@@ -72,6 +72,15 @@ function entryOutcome(e){
  for(const [reason,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n)&&n>0)entryDiagnostics.blockedContactsByReason[reason]=(entryDiagnostics.blockedContactsByReason[reason]??0)+1;
  if(Array.isArray(e.lastRejectionReasons))for(const reason of new Set(e.lastRejectionReasons))if(typeof reason==='string')entryDiagnostics.finalBlockers[reason]=(entryDiagnostics.finalBlockers[reason]??0)+1;
 }
+const exitLiquidity={observedClosed:0,legacyUnknown:0,missing:0,positionsWithWithheldDepth:0,positionsWithEmptyAttempts:0,emptyAttempts:0};
+function recordExitLiquidity(e){
+ const x=e.position?.exitLiquidityStats;
+ if(!x){exitLiquidity.missing++;return}
+ if(x.legacyUnknown)exitLiquidity.legacyUnknown++;
+ else exitLiquidity.observedClosed++;
+ if(Number.isFinite(x.withheldQty)&&x.withheldQty>0)exitLiquidity.positionsWithWithheldDepth++;
+ if(Number.isSafeInteger(x.emptyAttempts)&&x.emptyAttempts>0){exitLiquidity.positionsWithEmptyAttempts++;exitLiquidity.emptyAttempts+=x.emptyAttempts}
+}
 const exitExecution=Object.create(null);
 function recordExitExecution(e){
  const x=e.position?.exitExecution,d=e.position?.exitDecision;
@@ -146,7 +155,7 @@ for await(const line of createInterface({input:createReadStream(file),crlfDelay:
     if(!e.id||![e.net,e.gross,e.fees].every(Number.isFinite)){bad++;continue}
     if(closed.has(e.id)){duplicates++;continue}
     if(!open.has(e.id)){bad++;continue}
-    const entry=open.get(e.id);recordExitExecution(e);
+    const entry=open.get(e.id);recordExitExecution(e);recordExitLiquidity(e);
     for(const g of levelGroups(entry.position.levelContext??{tf:entry.position.levelTf})){g.closed++;g.wins+=Number(e.net>0);g.net+=e.net;g.fees+=e.fees;if(e.reason==='stop'){g.stops++;const x=entry.position.stopRisk;if(x?.available&&Number.isFinite(x.estimatedLossPct)&&entry.position.entryUsd>0){g.stopCompareSamples++;g.stopErrorSum+=-100*e.net/entry.position.entryUsd-x.estimatedLossPct}}}
     const og=opposingGroup(entry.position.signalOpposingDepth);og.closed++;og.wins+=Number(e.net>0);og.net+=e.net;og.fees+=e.fees;
     const fg=efficiencyGroup(entry.position.entryFlowEfficiency);fg.closed++;fg.wins+=Number(e.net>0);fg.net+=e.net;fg.fees+=e.fees;fg.efficiencyExits+=Number(e.reason==='flow_efficiency_fade');for(const k of efficiencyStates)if(Number.isSafeInteger(e.position?.flowEfficiencyTransitions?.[k])&&e.position.flowEfficiencyTransitions[k]>0)fg.observedTransitions[k]=(fg.observedTransitions[k]??0)+1;
@@ -174,4 +183,4 @@ for(const g of Object.values(exactWalls.drainAlerts))g.meanLatencyMs=g.latencyCo
 for(const g of Object.values(corridorMotion.byClearance))g.meanLatencyMs=g.latencyCount?g.latencySumMs/g.latencyCount:null;
 entryDiagnostics.contacts=entryContactIds.size;entryDiagnostics.openAtEnd=[...entryContactIds].filter(id=>!entryFinished.has(id)).length;entryDiagnostics.signaled=entrySignaled.size;entryDiagnostics.orderRejectedContacts=entryRejected.size;
 for(const g of Object.values(exitExecution)){g.meanNetDeltaPct=g.comparable?g.netDeltaSumPct/g.comparable:null;g.meanFirstFillMs=g.firstFillSamples?g.firstFillSumMs/g.firstFillSamples:null;g.meanFinalFillMs=g.finalFillSamples?g.finalFillSumMs/g.finalFillSamples:null}
-console.log(JSON.stringify({counts,exitExecution,entryDiagnostics,byFlowEfficiency,corridorMotion,byOpposingDepth,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
+console.log(JSON.stringify({counts,exitLiquidity,exitExecution,entryDiagnostics,byFlowEfficiency,corridorMotion,byOpposingDepth,standalone,exactWalls,levelCohorts,byImpulse,closed:closed.size,wins,losses,winRate:closed.size?wins/closed.size:null,gross,fees,net,profitFactor:negative?positive/negative:null,completeContacts,abortedContacts,rejectionEvaluations:rejections,orderRejections,postExit,postExitAborted,timing:Object.fromEntries(Object.entries(timing).map(([name,t])=>[name,{count:t.count,meanMs:t.sum/t.count,maxMs:t.max}])),byLevel,byScenario,byExit,byVenue,qualityBands:quality.snapshot(),unmatchedEntries:[...open].map(([id,x])=>({id,...x,feedInterrupted:unresolved.has(id)})),invalidRows:bad,duplicates,warning:'Closed trade PnL only; unmatched entries are not valued. This is simulated execution, not actual exchange fills.'},null,2));
