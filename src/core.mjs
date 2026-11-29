@@ -135,6 +135,24 @@ export function sweep(book,side,quantity){
   }
   return {qty,usd,avg:qty?usd/qty:null,levels,bookAt:book.at,exchangeAt:book.exchangeAt};
 }
+// Counterfactual debit of previously used displayed quantities. Only newer
+// snapshots can replenish availability; disappearance outside depth is unknown.
+export function exitLiquiditySweep(book,side,quantity,ledger=null){
+  const rows=book?.[side==='BUY'?'asks':'bids']??[];
+  const previous=ledger??{version:1,exchangeAt:null,debits:[]};
+  if(!rows.length||!Number.isFinite(book?.exchangeAt)||previous.exchangeAt!==null&&book.exchangeAt<=previous.exchangeAt)
+    return {fill:{qty:0,usd:0,avg:null,levels:[],bookAt:book?.at,exchangeAt:book?.exchangeAt},ledger:previous,withheldQty:0,reason:'no_new_depth'};
+  const lo=Math.min(rows[0][0],rows.at(-1)[0]),hi=Math.max(rows[0][0],rows.at(-1)[0]),visible=new Map(rows);
+  const debits=new Map(previous.debits);
+  // Shrink debits only on observed reduction at a price within published coverage.
+  // A later displayed increase can supply fresh capacity; no inferred replenishment.
+  for(const [p,q] of debits){if(p<lo||p>hi)continue;const debit=Math.min(q,visible.get(p)??0);if(debit>0)debits.set(p,debit);else debits.delete(p)}
+  const available=rows.map(([p,q])=>[p,Math.max(0,q-(debits.get(p)??0))]);
+  const fill=sweep({...book,[side==='BUY'?'asks':'bids']:available},side,quantity);
+  const raw=sweep(book,side,quantity);
+  for(const [p,q] of fill.levels??[])debits.set(p,(debits.get(p)??0)+q);
+  return {fill,ledger:{version:1,exchangeAt:book.exchangeAt,debits:[...debits]},withheldQty:Math.max(0,raw.qty-fill.qty),reason:fill.qty>0?'available':'no_unused_depth'};
+}
 export function stressFill(fill,side,impactBps=0){
   if(!fill.avg||!fill.qty)return {...fill,impactUsd:0,observedAvg:fill.avg};
   const factor=1+(side==='BUY'?1:-1)*impactBps/10000;
@@ -743,6 +761,7 @@ export class Hunter{
     if(p.remaining===0&&p.exitUsd<=0)throw Error('Missing recorded exit proceeds');
     if(p.chart)p.chart={...p.chart,gap:true};
     if(p.exitDecision){p.exitExecution={...p.exitExecution,interrupted:true}}
+    if(p.remaining<p.qty&&!p.exitLiquidity)p.exitLiquidityStats={...p.exitLiquidityStats,legacyUnknown:true};
     this.recovery=p;this.blocked=true;this.pending=null;this.pos=null;this.eventAt=now;
     this.log('recovery_wait',{id:p.id,position:p});
   }
@@ -1003,11 +1022,13 @@ export class Hunter{
       this.pos={id:o.id,side:o.side,entry:fill.avg,qty:fill.qty,remaining:fill.qty,entryUsd:fill.usd,exitUsd:0,at:now,stop:o.stop,target,targetPrice:o.plan?targetPrice:null,peak:0,scenario:o.scenario??'unknown',levelTf:o.levelTf??'unknown',levelScore:o.levelScore??null,impactUsd:fill.impactUsd,feeBps:this.config.feeBps,impactBps:this.config.impactBps??0,levelPrice:o.levelPrice,contactAt:o.contactAt,signalAt:o.signalAt,quality:o.quality,profile:o.profile,entryImpulse:o.impulseState??'unknown',entryTiming:o.entryTiming??null,opposingDepth:opposingDepth??null,signalOpposingDepth:o.opposingDepth??null,entryFlowEfficiency:o.flowEfficiency??null,stopRisk,sizing:sizing?{mode:'risk',budget:sizing.budget,maxNotional:sizing.maxNotional,actualNotional:fill.usd}:null,levelContext:o.levelContext??null,chart:{intervalMs:1000,source:'received_public_trades',gap:false,bars:this.chartBars.filter(b=>b.at>=now-60000).map(b=>({...b})),fills:[]}};
       this.log('entry',{position:this.pos,order:o,fill,delayMs:now-(o.due-this.config.latency),fee:fill.usd*this.config.feeBps/10000});
     }else if(this.pos){
-      const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',fill=stressFill(sweep(this.book,side,p.remaining),side,p.impactBps??this.config.impactBps??0);
+      const p=this.pos,side=p.side==='LONG'?'SELL':'BUY',liquidity=exitLiquiditySweep(this.book,side,p.remaining,p.exitLiquidity),fill=stressFill(liquidity.fill,side,p.impactBps??this.config.impactBps??0);
+      p.exitLiquidity=liquidity.ledger;
+      p.exitLiquidityStats={withheldQty:(p.exitLiquidityStats?.withheldQty??0)+liquidity.withheldQty,emptyAttempts:(p.exitLiquidityStats?.emptyAttempts??0)+Number(fill.qty===0),legacyUnknown:p.exitLiquidityStats?.legacyUnknown??false};
       if(p.exitExecution){p.exitExecution.attempts=(p.exitExecution.attempts??0)+1;if(fill.qty>0){p.exitExecution.fillCount=(p.exitExecution.fillCount??0)+1;p.exitExecution.firstFillAt??=now;p.exitExecution.lastFillAt=now}}
       p.remaining=Math.max(0,p.remaining-fill.qty);p.exitUsd+=fill.usd;p.impactUsd=(p.impactUsd??0)+fill.impactUsd;
       if(p.chart&&fill.qty>0){p.chart.fills.push({at:now,p:fill.avg,q:fill.qty});if(p.chart.fills.length>180){p.chart.fills.shift();p.chart.fillsTruncated=true}}
-      this.log('exit_fill',{id:p.id,fill,remaining:p.remaining,reason:o.reason,position:{...p}});
+      this.log('exit_fill',{id:p.id,fill,remaining:p.remaining,reason:o.reason,liquidityReason:liquidity.reason,withheldQty:liquidity.withheldQty,position:{...p}});
       if(p.remaining>p.qty*1e-9){this.pending={...o,due:now+this.config.latency};return}
       this.closePosition(o.reason,p);
     }
