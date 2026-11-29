@@ -1,6 +1,6 @@
 {
   "name": "tap-first-reaction",
-  "version": "0.37.0",
+  "version": "0.38.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -20,6 +20,7 @@
     "compare:entry-timing": "node src/compare-entry-timing.mjs",
     "compare:opposing-depth": "node src/compare-opposing-depth.mjs",
     "compare:efficiency-exit": "node src/compare-efficiency-exit.mjs",
-    "bench:flow": "node src/bench-flow.mjs"
+    "bench:flow": "node src/bench-flow.mjs",
+    "compare:adaptive-profit": "node src/compare-adaptive-profit.mjs"
   }
 }
