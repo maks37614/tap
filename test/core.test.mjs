@@ -829,3 +829,18 @@ test('experimental efficiency fade requires positive executable net, post-entry 
   if(enabled){assert.equal(events.find(e=>e.type==='exit_signal').efficiency.state,'sustained_inefficiency');h.onBook(normalizeBook([[100.31,10]],[[100.32,10]],2150,2150),2150);assert.equal(h.pos,null);assert.ok(events.some(e=>e.type==='closed'&&e.net>0))}
  }
 });
+
+test('linear flow efficiency retains receive-time endpoints including equal-time prints',()=>{
+ const a=[{at:960,p:100.1,usd:400,side:'BUY'},{at:760,p:100,usd:400,side:'BUY'},{at:860,p:100.05,usd:400,side:'BUY'},{at:960,p:100.12,usd:100,side:'BUY'}];
+ const x=flowEfficiency(a,'LONG',1000,1000,.02);
+ assert.equal(x.state,'favorable_effective');assert.equal(x.windows[0].spanMs,200);assert.equal(x.windows[0].count,4);
+ assert.ok(Math.abs(x.windows[0].progressPct-.12)<1e-9);
+});
+test('contact diagnostics count evaluations independently of overlapping rejection reasons and compact raw pending prints',()=>{
+ const {h,events}=replaySweep(true,{entryTiming:'impulse'}),c=[...h.contacts.values()][0];
+ assert.ok(c.entryEvaluations>=1);assert.equal(c.lastRejectionReasons[0],'waiting_for_impulse');
+ c.depthPrints=[{p:100,q:2,exchangeAt:12500}];h.finishContact(c);
+ const row=events.find(e=>e.type==='contact_outcome');
+ assert.equal(row.pendingDepthPrints,1);assert.equal(row.pendingDepthUsd,200);assert.equal(row.depthPrints,undefined);
+ assert.ok(row.entryEvaluations>=1);assert.equal(row.signaled,false);
+});
