@@ -726,6 +726,19 @@ export function profitProtection(peak,net){
   const floor=Math.max(.05,peak-Math.max(.10,peak*.40));
   return {armed:true,trigger:net<=floor,floor};
 }
+// Experimental trailing net floor. Never loosen an already observed floor.
+export function adaptiveProfitFloor(previous,peak,net,efficiency,spread,volatility,adverse=false){
+  const prior=Number.isFinite(previous?.floor)?previous.floor:null;
+  const strong=!adverse&&efficiency?.state==='favorable_effective'&&efficiency.favorable?.[1]==='effective';
+  const weak=adverse||['adverse_effective','sustained_inefficiency','favorable_exhaustion'].includes(efficiency?.state);
+  const regime=weak?'weak':strong?'strong':'neutral';
+  if(!Number.isFinite(peak)||peak<.20||!Number.isFinite(net))return {floor:prior,armed:prior!==null,trigger:false,regime,hold:false,markAvailable:false};
+  const noise=Math.max(.06,Math.min(.18,Math.max(Number.isFinite(spread)?spread*2:0,Number.isFinite(volatility)?volatility*.75:0)));
+  const allowance=strong?Math.max(noise,peak*.45):weak?Math.max(noise*.75,peak*.20):Math.max(noise,peak*.32);
+  const candidate=Math.max(.05,peak-allowance),floor=Math.max(prior??.05,candidate);
+  const trigger=net<=floor;
+  return {floor,armed:true,trigger,regime,hold:strong&&!trigger,markAvailable:true,noise,allowance};
+}
 const exitHorizons=[1000,3000,5000,10000,30000];
 // Hypothetical full-position liquidation at future observed books, not actual trades.
 export function postExitMark(book,p){
@@ -862,8 +875,17 @@ export class Hunter{
       // A planned target must be executable for the entire remaining position.
       // Legacy/manual positions without an absolute target retain their historical rule.
       const targetReached=Number.isFinite(p.targetPrice)?!!markNet&&(long?markNet.price>=p.targetPrice:markNet.price<=p.targetPrice):move>=(p.target??0.65);
-      const reason=(long?mark<=p.stop:mark>=p.stop)?'stop':targetReached?'target':(p.peak>=Math.max(0.25,(p.target??0.65)*0.55)&&p.peak-move>=Math.max(0.08,(p.target??0.65)*0.28))?'reaction_fade':adverse?'flow_reversal':efficiencyExit?'flow_efficiency_fade':this.config.profitProtection&&protection.trigger?'profit_retracement':now-p.at>=15000?'time_stop':null;
-      if(reason){p.exitDecision={at:now,reason,mark,executablePrice:markNet?.price??null,netPct:markNet?.netPct??null,remaining:p.remaining,exitUsd:p.exitUsd};p.exitExecution={attempts:0,fillCount:0,firstFillAt:null,lastFillAt:null,interrupted:false};this.log('exit_signal',{id:p.id,reason,mark,move,net:markNet?.netPct??null,regime,protection,impulse,efficiency,exitDecision:p.exitDecision});this.pending={kind:'exit',due:now+this.config.latency,reason}}
+      let adaptive=null;
+      if(this.config.adaptiveProfit){
+        const prior=p.adaptiveProfit;
+        adaptive=adaptiveProfitFloor(prior,p.peakNetPct,markNet?.netPct,efficiency,book.spread,p.profile?.medianRangePct,regime.reversal);
+        p.adaptiveProfit={...adaptive,heldFades:prior?.heldFades??0};
+      }
+      const rawFade=p.peak>=Math.max(0.25,(p.target??0.65)*0.55)&&p.peak-move>=Math.max(0.08,(p.target??0.65)*0.28);
+      // Only suppress legacy raw-price fade; never suppress stop, target, time or other enabled exits.
+      const reason=(long?mark<=p.stop:mark>=p.stop)?'stop':targetReached?'target':rawFade&&!adaptive?.hold?'reaction_fade':adverse?'flow_reversal':efficiencyExit?'flow_efficiency_fade':this.config.profitProtection&&protection.trigger?'profit_retracement':adaptive?.trigger?'adaptive_profit_floor':now-p.at>=15000?'time_stop':null;
+      if(!reason&&rawFade&&adaptive?.hold)p.adaptiveProfit.heldFades++;
+      if(reason){p.exitDecision={at:now,reason,mark,executablePrice:markNet?.price??null,netPct:markNet?.netPct??null,remaining:p.remaining,exitUsd:p.exitUsd};p.exitExecution={attempts:0,fillCount:0,firstFillAt:null,lastFillAt:null,interrupted:false};this.log('exit_signal',{id:p.id,reason,mark,move,net:markNet?.netPct??null,regime,protection,impulse,efficiency,adaptiveProfit:p.adaptiveProfit??null,exitDecision:p.exitDecision});this.pending={kind:'exit',due:now+this.config.latency,reason}}
     }
   }
   onTrade(t,now=Date.now()){
