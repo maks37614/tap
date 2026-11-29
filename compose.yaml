@@ -3,6 +3,7 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      ADAPTIVE_PROFIT: ${ADAPTIVE_PROFIT:-0}
       EFFICIENCY_EXIT: ${EFFICIENCY_EXIT:-0}
       CORRIDOR_RESEARCH: ${CORRIDOR_RESEARCH:-0}
       OPPOSING_WALL_GUARD: ${OPPOSING_WALL_GUARD:-0}
