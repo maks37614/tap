@@ -923,6 +923,7 @@ test('Binance market filters use explicit grids, not precision and never increas
 test('Binance model rejects missing or stale rules, below-minimum notional and collapsed target',()=>{
  for(const [mark,rules,notional,target,expected] of [
   [null,testRules,100,.9,'exchange_rules_or_mark_unavailable'],
+  [{price:100,at:-120000},testRules,100,.9,'exchange_rules_or_mark_unavailable'],
   [{price:100,at:0},null,100,.9,'exchange_rules_or_mark_unavailable'],
   [{price:100,at:0},testRules,4,.9,'exchange_market_quantity_or_notional'],
   [{price:100,at:0},testRules,100,.001,'net_room_after_delay']
