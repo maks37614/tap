@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {historicalRow,parseKline,historicalEligibility,historicalLevels,mergeHistorical} from '../src/historical-lib.mjs';
+import {historicalRow,parseKline,historicalEligibility,historicalLevels,mergeHistorical,historicalDiagnostics} from '../src/historical-lib.mjs';
 const minute=60000,at=Date.UTC(2025,0,1);
 test('historical eligibility uses only 1440 consecutive closed minutes and six-minute AV',()=>{
  const rows=Array.from({length:1440},(_,i)=>({t:at-(1440-i)*minute,usd:100000}));
@@ -36,4 +36,14 @@ test('klines reject invalid intervals and levels ignore unclosed future confirma
  const rows=[102,101,98,100,101,103].map((p,i)=>({t:at+i*3600000,l:p,h:p+1,c:p+.5,o:p+.5}));
  assert.equal(historicalLevels({'1h':rows},at+5*3600000).length,0);
  assert.ok(historicalLevels({'1h':rows},at+6*3600000).some(l=>l.p===98));
+});
+
+test('diagnostics distinguish contacts, terminal outcomes, final blockers and repeated evaluations',()=>{
+ const d=historicalDiagnostics(),level={tf:'4h'};
+ d.event({type:'levels',levels:[level]});d.event({type:'levels',levels:[]});
+ d.event({type:'contact',id:'a',level});d.event({type:'contact',id:'b',level});
+ d.event({type:'contact_outcome',id:'a',level,entryEvaluations:20,rejectionCounts:{reaction_price:20,insufficient_net_room:19},lastRejectionReasons:['reaction_price']});
+ d.event({type:'contact_aborted',id:'b',level,reason:'historical_stale_trade',entryEvaluations:0});
+ d.sample({marketAllowed:true,flowWarming:true});d.sample({marketAllowed:true,ready:true,withLevels:true});
+ const x=d.snapshot();assert.equal(x.counts.contact,2);assert.equal(x.byTf['4h'].aborted,1);assert.equal(x.levelSnapshots.empty,1);assert.equal(x.evaluations,20);assert.equal(x.withoutEvaluation,1);assert.equal(x.blockedContacts.reaction_price,1);assert.equal(x.rejectionEvaluations.reaction_price,20);assert.equal(x.finalBlockers.insufficient_net_room,undefined);assert.equal(x.coverage.ready,1);assert.equal(x.coverage.flowWarming,1);
 });
