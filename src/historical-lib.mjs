@@ -59,3 +59,34 @@ export async function* mergeHistorical(books,trades){
    else{yield y.value;y=await t.next()}
  }}finally{await b.return?.();await t.return?.()}
 }
+
+// Bounded summaries: count contacts, not just per-print rejection evaluations.
+export function historicalDiagnostics(){
+ const counts=Object.create(null),byTf=Object.create(null),blockedContacts=Object.create(null),finalBlockers=Object.create(null),rejectionEvaluations=Object.create(null),skipped=Object.create(null),abortedByReason=Object.create(null),levelSnapshots={count:0,empty:0,min:null,max:null,byTf:Object.create(null)},coverage={sampledSeconds:0,marketAllowed:0,flowWarming:0,bookFresh:0,tradeFresh:0,ready:0,baselineReady:0,withLevels:0};
+ let evaluations=0,withoutEvaluation=0;
+ const inc=(o,k,n=1)=>o[k]=(o[k]??0)+n;
+ function event(e){
+  inc(counts,e.type);
+  if(e.type==='levels'){
+    const levels=e.levels??[];levelSnapshots.count++;levelSnapshots.empty+=Number(!levels.length);levelSnapshots.min=levelSnapshots.min===null?levels.length:Math.min(levelSnapshots.min,levels.length);levelSnapshots.max=levelSnapshots.max===null?levels.length:Math.max(levelSnapshots.max,levels.length);
+    for(const l of levels)inc(levelSnapshots.byTf,l.tf??'unknown');
+  }
+  if(e.type==='level_skipped')inc(skipped,e.reason??'unknown');
+  if(['contact','contact_outcome','contact_aborted','signal'].includes(e.type)){
+    const tf=e.level?.tf??'unknown',g=byTf[tf]??={contacts:0,completed:0,aborted:0,signals:0};
+    if(e.type==='contact')g.contacts++;else if(e.type==='signal')g.signals++;
+    else{
+      if(e.type==='contact_outcome')g.completed++;else{g.aborted++;inc(abortedByReason,e.reason??'unknown')}
+      const n=e.entryEvaluations??0;evaluations+=n;withoutEvaluation+=Number(n===0);
+      if(!e.signaled){
+        for(const [reason,n] of Object.entries(e.rejectionCounts??{}))if(Number.isFinite(n)&&n>0){inc(blockedContacts,reason);inc(rejectionEvaluations,reason,n)}
+        for(const reason of new Set(e.lastRejectionReasons??[]))inc(finalBlockers,reason);
+      }
+    }
+  }
+ }
+ function sample(s){
+  if(!s)return;coverage.sampledSeconds++;for(const k of Object.keys(coverage))if(k!=='sampledSeconds'&&s[k])coverage[k]++;
+ }
+ return {event,sample,snapshot(){return {counts,byTf,levelSnapshots,coverage,evaluations,withoutEvaluation,blockedContacts,finalBlockers,rejectionEvaluations,skipped,abortedByReason}}};
+}
